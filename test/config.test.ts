@@ -8,6 +8,7 @@ import { loadConfig, resolveDataDirectory } from "../src/config.js";
 
 test("loads defaults and lets users independently select tools", async () => {
   const defaults = await loadConfig();
+  assert.equal(defaults.recipeLedger.onePointEnabled, false);
   assert.deepEqual(defaults.enabledTools, ["daily_routine", "farm_brief", "recipe_check", "fishing_trip"]);
   assert.equal(defaults.recipeLedger.enabledInDailyRoutine, true);
   assert.equal(defaults.profileId, "default");
@@ -35,6 +36,16 @@ test("rejects unknown tools and unsafe ledger file names", async () => {
     await writeFile(configPath, JSON.stringify(value), "utf8");
     await assert.rejects(loadConfig(configPath), /Invalid configuration/u);
   }
+});
+
+test("opting into the one-point ledger cannot overwrite an existing expensive ledger", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "handytools-config-"));
+  const file = path.join(directory, "settings.json");
+  const fileName = "Moonlight-Garden-One-Point-Recipes.md.bak";
+  await writeFile(file, JSON.stringify({ recipeLedger: { fileName } }));
+  assert.equal((await loadConfig(file)).recipeLedger.fileName, fileName);
+  await writeFile(file, JSON.stringify({ recipeLedger: { fileName, onePointEnabled: true } }));
+  await assert.rejects(loadConfig(file), /ledgers must use different files/u);
 });
 
 test("uses profileId as a local storage namespace", async () => {

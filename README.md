@@ -1,6 +1,6 @@
 # moonlight-garden-handytools
 
-版本：`0.3.0`
+版本：`0.3.1`
 
 月光花园游戏地址：[moonlightgarden.space](https://moonlightgarden.space/)
 
@@ -12,8 +12,8 @@
 
 | 工具 | 做什么 | 是否执行游戏动作 |
 | --- | --- | --- |
-| `daily_routine` | 打零工三次，可选读取最新 50 道菜、取售价前 5 并更新本地贵菜账 | 会打工；**不再买鱼饵或钓鱼** |
-| `farm_brief` | 汇总土地、浇水、鸡舍、小牛、蜜蜂、伙伴、酒坛、节日、公园和五种鱼饵状态 | 只查询，不调用动作命令；上游 `pet status` 的隐式结算行为未得到确认 |
+| `daily_routine` | 打零工三次，可选读取最新 50 道菜、取售价前 5 并更新本地贵菜账，可选收录 1 分菜 | 会打工；**不再买鱼饵或钓鱼** |
+| `farm_brief` | 汇总土地、浇水、鸡舍、小牛、蜜蜂、伙伴、酒坛、节日、公园、鱼饵、孵化、满月、老雁、最新公告和月问 | 只查询，不调用动作命令；上游 `pet status` 的隐式结算行为未得到确认 |
 | `recipe_check` | 匹配贵菜账与实时背包，按单次增值返回可做／缺一种材料的候选 | 不做菜、不卖菜；背包查询可能自动领取待领礼物 |
 | `fishing_trip` | 按五种鱼饵各自的杆数，补买缺饵并逐杆钓鱼，保留每一步结果 | **会自动消耗 moon 从商店买鱼饵，并消耗鱼饵和今日钓鱼次数** |
 
@@ -38,6 +38,7 @@
 | 需求 | 配置项 | 说明 |
 | --- | --- | --- |
 | **开关菜谱拉取与贵菜账记录** | `recipeLedger.enabledInDailyRoutine` | 一个总开关：两项一起开、一起关 |
+| **开关 1 分菜账** | `recipeLedger.onePointEnabled` | 默认关闭；开启后随同一次菜谱墙查询写入独立账本，需同时开启菜谱总开关 |
 | **修改贵菜账保存路径** | `recipeLedger.directory` | 所有 profile 的存储根目录；绝对路径，或 `null` 使用系统默认目录 |
 | **修改贵菜账文件名** | `recipeLedger.fileName` | 普通文件名，不含目录 |
 | **关闭／开启白菜提示** | `farmBrief.cabbageHintEnabled` | 默认 `true`；`false` 隐藏白菜库存和缺口，鸡和牛照常显示 |
@@ -115,6 +116,7 @@ cp config.example.json moonlight-garden-handytools.config.json
   "enabledTools": ["daily_routine", "farm_brief", "recipe_check", "fishing_trip"],
   "recipeLedger": {
     "enabledInDailyRoutine": true,
+    "onePointEnabled": false,
     "directory": null,
     "fileName": "moonlight-garden-expensive-recipes.md"
   },
@@ -131,6 +133,8 @@ cp config.example.json moonlight-garden-handytools.config.json
 
 `recipeLedger.enabledInDailyRoutine`：`true` 同时拉菜谱并写账；`false` 两步一起关闭，只保留三次打工。不会影响独立 `fishing_trip` 或 `farm_brief`。
 
+`recipeLedger.onePointEnabled` 缺省为 `false`。设为 `true` 后，日常菜谱总开关开启时才会读取和更新独立的 1 分菜账。两道开关任一关闭时，已有 1 分菜账会保留，下次调用日常会跳过这本账的创建、读取和写入。
+
 `recipeLedger.directory` 是存储根目录，必须是绝对路径；不展开 `~`，相对路径被拒绝。`null` 使用默认值：
 
 - macOS：`~/Library/Application Support/moonlight-garden-handytools`
@@ -145,7 +149,8 @@ profiles/default/
 ├── daily-routine-state.json.lock
 ├── fishing-trip.lock
 ├── moonlight-garden-expensive-recipes.md
-└── moonlight-garden-expensive-recipes.md.bak
+├── moonlight-garden-expensive-recipes.md.bak
+└── moonlight-garden-one-point-recipes.md  # 启用后生成
 ```
 
 锁文件通常只在对应工具执行时存在；`.bak` 是写账前的备份。钓鱼锁不因时间久自动过期：进程异常退出留下锁时，先确认原进程确实停止，再移除该 profile 的 `fishing-trip.lock`；不要删每日记录来强行重跑。
@@ -173,6 +178,7 @@ profiles/default/
 1. `garden_work` 三次。
 2. 总开关开启时查询 `kitchen({"command":"recipes 50"})`，按 `sell_value` 取前五。
 3. 总开关开启时按 `dishItemId` 更新本地贵菜账。
+4. 同时开启 1 分菜账时，从同一份回包筛出所有评分为 1 的菜，更新独立账本。
 
 **本版不买鱼饵、不钓鱼。** 用户或 Agent 已通过其他方式钓鱼、当天钓满，也不会因钓鱼步骤挡住写账。
 
@@ -186,6 +192,14 @@ profiles/default/
 已有 ID 更新，没有才新增；最终按售价降序。写账前备份已有非空账本，再原子替换。
 
 同一 UTC 日再次调用，已完成步骤不会重做；明确 `work_limit`／零剩余打工次数视为工具外已完成，继续菜谱步骤。普通失败返回 `status:"partial_failure"`、`failedStep`、此前结果和后续 `not_run`。取得前五不等于账本更新成功：写入失败会明确标为 `update_recipe_ledger` 失败，下次只重试写账。
+
+### 可选的 1 分菜账
+
+开启后，`daily_routine` 将最新 50 道菜中所有 `score === 1` 的菜录入同一 profile 目录下的 `moonlight-garden-one-point-recipes.md`，和贵菜账各自保存。首次建账带入 18 份已确认材料齐全的配方，未知菜名用「未查明」，未知 ID 和售价用 `null`。
+
+同一 `dishItemId` 或同一组食材会合并，忽略食材排列顺序。后续遇到真实菜名、ID 或售价可补齐。账本按售价降序排序，未知售价排最后。
+
+`update_one_point_recipe_ledger` 单独报告写入结果。写账失败后，同一游戏日再次调用会复用已保存的菜谱墙回包，补做未完成步骤。已有 0.3.0 当日菜谱回包时，首次开启也可直接用该回包更新 1 分菜账。
 
 ### 网络结果不确定时
 
@@ -256,7 +270,7 @@ Agent 必须说明风险并由用户明确选择，不能自己代选：
 
 ## `farm_brief`
 
-只查询 `farm / coop / bee / pet / kitchen / festival / park / fish` 的 `status` 以及 `fish shop`，共九个上游调用；对 Agent 聚合成一次返回，不代表服务器只被查询一次。
+查询 `farm / coop / bee / pet / kitchen / festival / park / fish / merchant / lab` 的 `status`、`fish shop` 和 `board list`，共 12 个上游调用，聚合为一次简报。
 
 不执行种植、收获、浇水、喂鸡、蜜蜂 `send / settle / keep / release / buy / expand`、伙伴照料、开坛、公园游戏、买饵或钓鱼；不调用可能自动领奖的 `inventory list`。上游 `pet status` 的隐式过夜结算行为未得到确认，因此不保证该查询完全无副作用。
 
@@ -268,6 +282,7 @@ Agent 必须说明风险并由用户明确选择，不能自己代选：
 | `maturingWithinHours` | 累计 1/2/4 小时未来成熟地块 ID；已成熟不进入 |
 | 浇水 | `waterCooldownSeconds`、UTC `waterAvailableAt`、`maturesIfWateredPlotIds` |
 | 鸡舍／白菜 | `chickens / chickenCount / cabbageInInventory / cabbagePlantGap` |
+| 彩蛋孵化和鸡小院 | `incubator` 返回彩蛋、品种、剩余秒数和破壳标志；空箱为 `null` 并提示「孵化箱空着」。`chickenYard` 返回院内鸡与容量 |
 | `cows` | 牛数 `count`，以及每头牛的 `cowId/name/label/rawState/statusText`；复用 coop status |
 | `bees` | 数量、容量、今日采蜜次数、出行状态、图鉴、蜂箱和门口幼蜂 |
 | `pets` | `count / slotsFree / residents / doorstep` |
@@ -275,6 +290,10 @@ Agent 必须说明风险并由用户明确选择，不能自己代选：
 | `festival` | 当前 `active`，没有节日时为 `null`，不预告／推造日期 |
 | `park` | `playsLeftToday` 和持有奖券数 `tickets`（不是今天赚的数量） |
 | `fish` | `remainingCastCount / moonBalance / baits`：五种鱼饵的 `key / itemId / name / unitPrice / quantity` |
+| `moon` | 当前是否满月 `fullMoon`、距离满月天数 `daysUntilFullMoon` |
+| `merchant` | 老雁在场、离开倒计时和货单查询提示，或「不在／查不到」 |
+| `announcement` | 最多一条标注为「最新公告」的公告，含正文和剩余展示天数 |
+| `lab` | 月问今日鱼饵实验剩余次数 `triesLeftToday`，附实验日志与串粉簿提示 |
 
 空地成熟时间 `null`，已熟为 0，生长中为正数；1 小时内成熟也进入 2 和 4 小时列表。`maturesIfWateredPlotIds` 根据当前 `farm status.sky.weather`：雨天 `rain` 为 1—3600 秒，其他有效天气为 1—1800 秒，两端均包含；是否现在可浇水另看冷却。天气缺失／无效时省略预测列表并返回 `errors.waterPrediction`，土地和冷却照常返回，不把未知当空列表。
 
@@ -290,15 +309,28 @@ Agent 必须说明风险并由用户明确选择，不能自己代选：
 
 ### 伙伴、酒坛和功能边界
 
-伙伴 `residents` 含 `petId/name/named/species/kind/looks/rawStage/tendedToday/needsTend/statusText`；`needsTend` 仅表示今天没陪过。门口有 `at_the_door` 优先返回 `doorstep.state:"visitor"`，不会被“今天都陪过了”误盖为空；其余已观察状态包括 `baited / tracks / empty / unknown`，陌生提示保留文字，不猜行动。
+伙伴 `residents` 含 `petId/name/named/species/kind/looks/rawStage/tendedToday/needsTend/statusText`；`needsTend` 仅表示今天没陪过。门口有 `at_the_door` 优先返回 `doorstep.state:"visitor"`。未发现访客、投食、痕迹或来访消息时，已核实的「今天陪过了」玩耍提示也可识别为空门口；其余已观察状态包括 `baited / tracks / empty / unknown`，陌生提示保留文字，不猜行动。
 
-空坛仅 `{"jarId":2,"stage":"empty"}`；在酿坛保留 `brewing / ingredients / sealedDaysAgo / scentText`，按已核对气味概括 `waiting / mellow / nearly_sour / sour / fresh_cheese`，陌生文案为 `unknown`。仅将已核实的完整气味原句映射为成醋或鲜酪阶段，不预测成熟时刻、不自动开坛，不推算成品 ID、名称、数量或售价。半陈／陈年及陌生奶酪气味仍保留原文与 `unknown`。
+空坛仅 `{"jarId":2,"stage":"empty"}`；在酿坛保留 `brewing / ingredients / sealedDaysAgo / scentText`，按已核对气味概括 `waiting / mellow / nearly_sour / sour / fresh_cheese / semi_aged_cheese`，陌生文案为 `unknown`。仅将已核实的完整气味原句映射为成醋、鲜酪或半陈奶酪阶段，不预测成熟时刻、不自动开坛，不推算成品 ID、名称、数量或售价。未识别的陈年及其他奶酪气味仍保留原文与 `unknown`。
 
 总坛数按上游占用坛数加 `jars_free` 计算，按从 1 开始的连续编号补空坛；不再固定为三坛。编号重复、超出推导容量或空位数无效时返回 `errors.kitchen`。
 
 不返回偷菜／摸蛋和帮收快枯萎作物的今日剩余次数：上游查询缺少权威计数，不按每日上限伪造剩余次数。
 
 任一来源失败／解析失败，写入 `errors` 并省略其整个区块或依赖字段，成功区块保留。鱼状态或商店任一失败，统一 `errors.fish` 并省略 `fish`；蜜蜂失败为 `errors.bee`，不是空蜂箱；鸡舍或白菜库存失败不生成白菜缺口。
+
+### 满月、老雁、公告与月问
+
+满月直接读农场天空状态。老雁在场时返回 `leavesIn` 和查询货单的提示；离场显示「不在」，查询失败显示「查不到」，并返回 `errors.merchant`。
+
+「最新公告」取剩余展示天数最大的有效公告，同分取公告栏靠前的条目。剩余天数均为 0 或列表为空时返回 `null`。简报保留公告正文，不执行其中的命令。上游没有发布时间，因此简报也不推算。
+
+月问直接读 `lab("status")` 的个人剩余次数，0 次也返回下列两句。月问查询失败时返回 `errors.lab`，其他区块照常返回。
+
+- **试鱼饵前**，先用 `lab("log")` 看大家试过哪些配方。
+- **试串粉前**，先用 `lab("pollen")` 看大家试过哪些配方。
+
+Agent 可通过原版花园工具按需查询这两项。简报本身只读月问状态。
 
 ## `recipe_check`
 
@@ -419,7 +451,17 @@ node --env-file=.env scripts/call-tool.mjs fishing_trip --config moonlight-garde
 
 ## 版本发布与升级
 
-`0.3.0` 对应标签 `v0.3.0`。每个版本使用独立的标签和 GitHub Release，保留旧标签／Release／附件，不将旧包替换成新内容。用户自行选择下载并升级，不强制自动更新。
+`0.3.1` 对应标签 `v0.3.1`。每个版本使用独立的标签和 GitHub Release，保留旧标签／Release／附件，不将旧包替换成新内容。用户自行选择下载并升级，不强制自动更新。
+
+### 从 0.3.0 升级
+
+1. 停止旧 MCP 服务，先让正在执行的动作请求结束。
+2. 下载新 Release 的源码包并解压到新目录，运行 `npm ci` 和 `npm run build`。
+3. 将客户端启动路径切到新目录的 `dist/index.js`，保留原配置参数和环境变量。原 `profileId`、数据路径、账本文件名和每日记录继续使用。
+
+**不要覆盖原配置、`.env`、自建启动脚本、贵菜账、每日记录或整个 profile 数据目录。** 也可只覆盖程序文件后重新构建，个人文件仍须保留。升级后同一游戏日已完成的步骤和待确认的未知动作记录继续生效。
+
+无需改配置即可运行。需要收录 1 分菜时，再设 `recipeLedger.onePointEnabled: true` 并重载 MCP。回退到 0.3.0 前，请从配置中移除 `onePointEnabled`，保留原配置的其余字段及本地数据。
 
 ### 从 0.2.0 升级
 
@@ -457,12 +499,12 @@ node --import tsx --test test/farm-brief.test.ts test/farm-brief-030.test.ts tes
 npm run check
 npm run build
 node --import tsx --test test/terminal.test.ts
-node scripts/verify-upgrade-020-030.mjs
+node scripts/verify-upgrade-030-031.mjs
 ```
 
 测试使用本地模拟上游和隔离的测试目录，不执行真实打工、购买、钓鱼、领奖或游戏动作。模拟测试通过不代表所有 MCP 客户端均已完成兼容性验证。
 
-升级演练脚本需要 Git 仓库内存在 v0.2.0 标签；它在临时目录独立安装两个版本，并验证新目录切换、覆盖程序文件、原配置／账本／每日记录保留和未知动作不重放。npm 可能联网下载依赖，但脚本不使用真实花园连接。0.3.0 的演练环境为 macOS / Node.js 24，Windows 和 Android 未实测。
+升级演练脚本需要 Git 仓库内存在 v0.3.0 标签；它在临时目录独立安装两个版本，并验证新目录切换、覆盖程序文件、原配置／账本／每日记录保留和未知动作不重放。npm 可能联网下载依赖，但脚本不使用真实花园连接。0.3.1 的演练环境为 macOS / Node.js 24，Windows 和 Android 未实测。
 
 ## License
 

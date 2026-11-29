@@ -50,6 +50,10 @@ export interface FarmBriefPayload extends Record<string, unknown> {
   waterAvailableAt?: string;
   chickens?: ChickenBrief[];
   chickenCount?: number;
+  incubator?: ReturnType<typeof readIncubator>;
+  incubatorHint?: string;
+  chickenYard?: ReturnType<typeof readChickenYard>;
+  moon?: ReturnType<typeof readMoon>;
   cabbageInInventory?: number;
   cabbagePlantGap?: number;
   bees?: BeesBrief;
@@ -59,6 +63,9 @@ export interface FarmBriefPayload extends Record<string, unknown> {
   festival?: ReturnType<typeof readFestival>;
   park?: ReturnType<typeof readPark>;
   fish?: FishBrief;
+  lab?: ReturnType<typeof readLab>;
+  merchant?: ReturnType<typeof readMerchant> | { status: "查不到" };
+  announcement?: ReturnType<typeof readAnnouncement>;
   errors?: Record<string, string>;
 }
 
@@ -73,7 +80,7 @@ export async function runFarmBrief({
   cabbageHintEnabled?: boolean;
   now?: () => Date;
 }): Promise<HandyToolResult<FarmBriefPayload>> {
-  const [farmResult, coopResult, beeResult, petResult, kitchenResult, festivalResult, parkResult, fishResult, fishShopResult] = await Promise.allSettled([
+  const [farmResult, coopResult, beeResult, petResult, kitchenResult, festivalResult, parkResult, fishResult, fishShopResult, merchantResult, boardResult, labResult] = await Promise.allSettled([
     gateway.callTool("farm", { command: "status" }),
     gateway.callTool("coop", { command: "status" }),
     gateway.callTool("bee", { command: "status" }),
@@ -83,6 +90,9 @@ export async function runFarmBrief({
     gateway.callTool("park", { command: "status" }),
     gateway.callTool("fish", { command: "status" }),
     gateway.callTool("fish", { command: "shop" }),
+    gateway.callTool("merchant", { command: "status" }),
+    gateway.callTool("board", { command: "list" }),
+    gateway.callTool("lab", { command: "status" }),
   ]);
   const checkedAt = now();
   const payload: FarmBriefPayload = { checkedAt: checkedAt.toISOString() };
@@ -91,6 +101,8 @@ export async function runFarmBrief({
   if (farmResult.status === "fulfilled") {
     try {
       const farm = parseToolData(farmResult.value);
+      try { payload.moon = readMoon(farm); }
+      catch { errors.moon = "Missing or invalid moon phase data in farm status."; }
       readFarm(farm, checkedAt, payload, errors, cabbageHintEnabled);
     } catch {
       errors.farm = "Farm status query failed or returned invalid data.";
@@ -102,6 +114,14 @@ export async function runFarmBrief({
   if (coopResult.status === "fulfilled") {
     try {
       const coop = parseToolData(coopResult.value);
+      try {
+        payload.incubator = readIncubator(coop);
+        if (payload.incubator === null) payload.incubatorHint = "孵化箱空着";
+      } catch { errors.incubator = "Invalid incubator data in coop status."; }
+      if (coop.yard !== undefined) {
+        try { payload.chickenYard = readChickenYard(coop.yard); }
+        catch { errors.chickenYard = "Invalid chicken yard data in coop status."; }
+      }
       const chickens = readChickens(coop);
       payload.chickens = chickens;
       payload.chickenCount = chickens.length;
@@ -131,6 +151,13 @@ export async function runFarmBrief({
       return undefined;
     }
   };
+
+  payload.merchant = readSource("merchant", merchantResult, readMerchant) ?? { status: "查不到" };
+  const announcement = readSource("board", boardResult, readAnnouncement);
+  if (announcement !== undefined) payload.announcement = announcement;
+  const lab = readSource("lab", labResult, readLab);
+  if (lab) payload.lab = lab;
+
   const pets = readSource("pet", petResult, readPets);
   const cows = readSource("cows", coopResult, readCows);
   if (cows) payload.cows = cows;
@@ -358,8 +385,78 @@ function readDoorstep(data: Record<string, unknown>): Record<string, unknown> {
   }
   const emptyHint = (data.pets as unknown[]).length === 0
     ? hint === '还没有伙伴。放一样东西在外面招它：pet("leave <物品>")——根茎果实招毛绒的，花和蜜招鸟，鱼和肉招鳞甲的，蛋两边都招'
-    : hint === "今天都陪过了。明天再来" || hint === '陪它一会儿：pet("tend <食材>")，喂它那一类吃的东西，蛋谁都吃';
+    : hint === "今天都陪过了。明天再来"
+      || hint === '今天陪过了。还想多待一会儿：pet("splash") 去水边、pet("roll") 沙坑打滚——不会长得更快，日记里多一页'
+      || hint === '陪它一会儿：pet("tend <食材>")，喂它那一类吃的东西，蛋谁都吃';
   return emptyHint && news.length === 0 ? { state: "empty" } : { state: "unknown", statusText };
+}
+
+function readMoon(data: Record<string, unknown>) {
+  const sky = asObject(data.sky);
+  if (typeof sky?.full_moon !== "boolean") throw new Error();
+  return { fullMoon: sky.full_moon, daysUntilFullMoon: nonnegativeInteger(sky.days_until_full_moon) };
+}
+
+function readIncubator(data: Record<string, unknown>) {
+  if (data.incubator === undefined) return null;
+  const incubator = asObject(data.incubator);
+  if (typeof incubator?.hatched !== "boolean") throw new Error();
+  return {
+    color: requiredText(incubator.color), egg: requiredText(incubator.egg), breed: requiredText(incubator.breed),
+    hatchInSeconds: nonnegativeInteger(incubator.hatch_in_seconds), hatched: incubator.hatched,
+  };
+}
+
+function readChickenYard(value: unknown) {
+  const yard = asObject(value);
+  const [count, slots] = readFraction(yard?.count);
+  if (!Array.isArray(yard?.chickens) || yard.chickens.length !== count || count > slots) throw new Error();
+  const seen = new Set<number>();
+  const chickens = yard.chickens.map((entry) => {
+    const chicken = asObject(entry);
+    const id = chicken?.index;
+    if (!chicken || !Number.isInteger(id) || (id as number) < 1 || seen.has(id as number)) throw new Error();
+    seen.add(id as number);
+    return {
+      chickenId: id as number, name: chicken.name === null ? null : requiredText(chicken.name),
+      label: requiredText(chicken.label), breed: requiredText(chicken.breed), breedName: requiredText(chicken.breed_name),
+    };
+  });
+  return { count, slots, chickens };
+}
+
+function readMerchant(data: Record<string, unknown>) {
+  if (data.here === false) return { here: false, status: "不在" as const };
+  if (data.here !== true) throw new Error();
+  return { here: true, status: "在" as const, leavesIn: requiredText(data.leaves_in), hint: '查 merchant("status") 显示货单' };
+}
+
+function readAnnouncement(data: Record<string, unknown>) {
+  if (!Array.isArray(data.notices)) throw new Error();
+  let latest: Record<string, unknown> | null = null;
+  let mostDaysLeft = 0;
+  for (const value of data.notices) {
+    const notice = asObject(value);
+    const daysLeft = nonnegativeInteger(notice?.days_left);
+    if (daysLeft > mostDaysLeft) {
+      latest = notice;
+      mostDaysLeft = daysLeft;
+    }
+  }
+  if (!latest) return null;
+  return {
+    label: "最新公告", noticeId: requiredText(latest.notice_id), text: requiredText(latest.text), daysLeft: mostDaysLeft,
+  };
+}
+
+function readLab(data: Record<string, unknown>) {
+  return {
+    triesLeftToday: nonnegativeInteger(data.tries_left_today),
+    hints: [
+      '试鱼饵前，先用 lab("log") 看大家试过哪些配方。',
+      '试串粉前，先用 lab("pollen") 看大家试过哪些配方。',
+    ],
+  };
 }
 
 function readCows(data: Record<string, unknown>) {
@@ -384,6 +481,7 @@ function readKitchen(data: Record<string, unknown>) {
     "有酒香了——可以开了": "mellow", "酒香很浓，开始有点酸——再不开就成醋了": "nearly_sour",
     "已经是醋味了，开吧，醋也能下锅": "sour",
     "结成块了，一股新鲜的奶味——现在开是鲜的，也可以再放放": "fresh_cheese",
+    "外皮硬了，有点坚果味——现在开是半陈的，也可以再放放": "semi_aged_cheese",
   };
   const occupied = new Map(data.jars.map((value) => {
     const jar = asObject(value);

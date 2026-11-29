@@ -5,12 +5,15 @@ import * as z from "zod/v4";
 
 import type { ToolName } from "./types.js";
 
+export const ONE_POINT_LEDGER_FILE = "moonlight-garden-one-point-recipes.md";
+
 const ToolNameSchema = z.enum(["daily_routine", "farm_brief", "recipe_check", "fishing_trip"]);
 const ConfigInputSchema = z.object({
   profileId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u).refine((value) => value !== "." && value !== "..").optional(),
   enabledTools: z.array(ToolNameSchema).min(1).optional(),
   recipeLedger: z.object({
     enabledInDailyRoutine: z.boolean().optional(),
+    onePointEnabled: z.boolean().optional(),
     directory: z.string().min(1).nullable().optional(),
     fileName: z.string().min(1).max(180).optional(),
   }).strict().optional(),
@@ -24,7 +27,7 @@ export interface HandyToolsConfig {
   profileId: string;
   storageDirectory: string;
   enabledTools: ToolName[];
-  recipeLedger: { enabledInDailyRoutine: boolean; directory: string; fileName: string };
+  recipeLedger: { enabledInDailyRoutine: boolean; onePointEnabled: boolean; directory: string; fileName: string };
   farmBrief: { cabbagePlantGapFormula: string; cabbageHintEnabled: boolean };
 }
 
@@ -51,6 +54,12 @@ export async function loadConfig(configPath?: string): Promise<HandyToolsConfig>
   if (input.recipeLedger?.directory && !path.isAbsolute(input.recipeLedger.directory)) {
     throw new ConfigurationError("recipeLedger.directory must be an absolute path or null.");
   }
+  const enabledInDailyRoutine = input.recipeLedger?.enabledInDailyRoutine ?? true;
+  const onePointEnabled = input.recipeLedger?.onePointEnabled ?? false;
+  const onePointFiles = [ONE_POINT_LEDGER_FILE, ONE_POINT_LEDGER_FILE + ".bak", ONE_POINT_LEDGER_FILE + ".legacy.bak"];
+  if (enabledInDailyRoutine && onePointEnabled && onePointFiles.includes(fileName.toLowerCase())) {
+    throw new ConfigurationError("The expensive recipe and one-point ledgers must use different files.");
+  }
   const profileId = input.profileId ?? "default";
   const directory = input.recipeLedger?.directory ?? resolveDataDirectory(process.platform, os.homedir(), process.env);
   return {
@@ -58,7 +67,8 @@ export async function loadConfig(configPath?: string): Promise<HandyToolsConfig>
     storageDirectory: path.join(directory, "profiles", profileId),
     enabledTools: [...new Set<ToolName>(input.enabledTools ?? ["daily_routine", "farm_brief", "recipe_check", "fishing_trip"])],
     recipeLedger: {
-      enabledInDailyRoutine: input.recipeLedger?.enabledInDailyRoutine ?? true,
+      enabledInDailyRoutine,
+      onePointEnabled,
       directory,
       fileName,
     },

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -206,4 +206,41 @@ test("daily ledger write failure is separate from a successful recipe fetch and 
   const second = await runDailyRoutine({ ...options, ledgerFile: path.join(directory, "ledger.md") });
   assert.equal(second.structuredContent.status, "completed");
   assert.equal(gateway.calls.length, 0);
+});
+
+test("one-point ledger uses the full cached wall, retries just the failed write and stays off with the recipe switch", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "handytools-one-point-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const stateFile = path.join(directory, "state.json");
+  const ledgerFile = path.join(directory, "expensive.md");
+  const onePointLedgerFile = path.join(directory, "one-point.md");
+  const five = Array.from({ length: 5 }, (_, i) => ({ item: "dish_top_" + i, name: "贵菜", ingredients: ["白菜"], sell_value: 500 - i, score: 5 }));
+  const found = { item: "dish_point", name: "上游补全菜名", ingredients: ["鸡蛋", "草莓", "月橙鲦"], sell_value: 10, score: 1 };
+  const gateway = new FakeGateway({
+    garden_work: raw({ ok: true }),
+    "kitchen recipes 50": raw({ recipes: [...five, found, { ...found, ingredients: [...found.ingredients].reverse() },
+      { item: "dish_two", name: "两分菜", ingredients: ["鱼"], sell_value: 4, score: 2 }] }),
+  });
+  const options = { gateway, stateFile, ledgerFile, onePointLedgerFile, recipeLedgerEnabled: true, now: () => new Date("2026-11-29T01:00:00Z") };
+  await mkdir(onePointLedgerFile);
+  const failed = await runDailyRoutine(options);
+  assert.equal(failed.structuredContent.failedStep, "update_one_point_recipe_ledger");
+  assert.equal(failed.structuredContent.steps[4]?.status, "completed");
+  assert.equal(gateway.calls.length, 4);
+  await rm(onePointLedgerFile, { recursive: true });
+  const complete = await runDailyRoutine(options);
+  assert.equal(complete.structuredContent.status, "completed");
+  assert.equal(gateway.calls.length, 4);
+  const text = await readFile(onePointLedgerFile, "utf8");
+  const rows = JSON.parse(text.match(/```json\s*([\s\S]*?)\s*```/u)?.[1] ?? "null");
+  assert.equal(rows.length, 18);
+  assert.equal(rows.filter((row: { dishItemId: string }) => row.dishItemId === "dish_point").length, 1);
+  assert.match(text, /上游补全菜名/u);
+  assert.doesNotMatch(text, /dish_two|dish_top/u);
+  assert.doesNotMatch(await readFile(ledgerFile, "utf8"), /dish_point/u);
+
+  const disabled = await runDailyRoutine({ ...options, recipeLedgerEnabled: false });
+  assert.equal(disabled.structuredContent.steps.length, 5);
+  assert.equal(await readFile(onePointLedgerFile, "utf8"), text);
+  assert.equal(gateway.calls.length, 4);
 });

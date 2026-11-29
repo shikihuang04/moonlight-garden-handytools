@@ -1,4 +1,5 @@
 import { readRecipeLedger, recipeFromUpstream, updateRecipeLedger, type LedgerRecipe } from "../ledger.js";
+import { updateOnePointLedger } from "../one-point-ledger.js";
 import { isMissing, readJsonFile, withFileLock, writeJsonAtomic } from "../storage.js";
 import { parseToolData, resultFromPayload, type GardenGateway, type HandyToolResult, type RawToolResult } from "../types.js";
 
@@ -31,6 +32,7 @@ export interface DailyRoutinePayload extends Record<string, unknown> {
   resolutionRequired?: { stepId: string; choices: UnknownResolution[]; retryMayDuplicate: true };
 }
 
+const ONE_POINT_STEP_ID = "update_one_point_recipe_ledger";
 const STEP_IDS = ["garden_work_1", "garden_work_2", "garden_work_3", "recipes_top_5", "update_recipe_ledger"] as const;
 
 export async function runDailyRoutine({
@@ -38,6 +40,7 @@ export async function runDailyRoutine({
   stateFile,
   ledgerFile,
   recipeLedgerEnabled,
+  onePointLedgerFile,
   resolveUnknown,
   now = () => new Date(),
 }: {
@@ -45,6 +48,7 @@ export async function runDailyRoutine({
   stateFile: string;
   ledgerFile: string;
   recipeLedgerEnabled: boolean;
+  onePointLedgerFile?: string;
   resolveUnknown?: UnknownResolution;
   now?: () => Date;
 }): Promise<HandyToolResult<DailyRoutinePayload>> {
@@ -52,13 +56,15 @@ export async function runDailyRoutine({
   const gardenDay = clock.toISOString().slice(0, 10);
   const resetAt = `${gardenDay}T00:00:00.000Z`;
   const nextResetAt = new Date(`${gardenDay}T00:00:00.000Z`).getTime() + 86_400_000;
-  let observedSteps = initialSteps(recipeLedgerEnabled);
+  const enabledOnePointFile = recipeLedgerEnabled ? onePointLedgerFile : undefined;
+  let observedSteps = initialSteps(recipeLedgerEnabled, Boolean(enabledOnePointFile));
   try {
     return await withFileLock(stateFile, async () => runLocked({
       gateway,
       stateFile,
       ledgerFile,
       recipeLedgerEnabled,
+      onePointLedgerFile: enabledOnePointFile,
       ...(resolveUnknown ? { resolveUnknown } : {}),
       gardenDay,
       resetAt,
@@ -78,18 +84,19 @@ export async function runDailyRoutine({
   }
 }
 
-async function runLocked({ gateway, stateFile, ledgerFile, recipeLedgerEnabled, resolveUnknown, gardenDay, resetAt, nextResetAt, onState }: {
+async function runLocked({ gateway, stateFile, ledgerFile, recipeLedgerEnabled, onePointLedgerFile, resolveUnknown, gardenDay, resetAt, nextResetAt, onState }: {
   gateway: GardenGateway;
   stateFile: string;
   ledgerFile: string;
   recipeLedgerEnabled: boolean;
+  onePointLedgerFile: string | undefined;
   resolveUnknown?: UnknownResolution;
   gardenDay: string;
   resetAt: string;
   nextResetAt: string;
   onState: (steps: RoutineStep[]) => void;
 }): Promise<HandyToolResult<DailyRoutinePayload>> {
-  let state = await loadState(stateFile, gardenDay, recipeLedgerEnabled);
+  let state = await loadState(stateFile, gardenDay, recipeLedgerEnabled, Boolean(onePointLedgerFile));
   onState(state.steps);
   const payload = (): DailyRoutinePayload => ({
     gardenDay,
@@ -172,6 +179,26 @@ async function runLocked({ gateway, stateFile, ledgerFile, recipeLedgerEnabled, 
     }
   }
 
+  const onePoint = state.steps.find((step) => step.id === ONE_POINT_STEP_ID);
+  if (onePointLedgerFile && onePoint && !done(onePoint)) {
+    try {
+      const raw = state.steps[3]?.result;
+      if (!raw) throw new Error();
+      const { recipes } = parseToolData(raw);
+      if (!Array.isArray(recipes)) throw new Error();
+      const rows = recipes.filter((row) => row?.score === 1).map(recipeFromUpstream);
+      const receipt = await updateOnePointLedger(onePointLedgerFile, rows);
+      onePoint.status = "completed";
+      onePoint.result = { content: [{ type: "text", text: JSON.stringify(receipt) }] };
+    } catch {
+      onePoint.status = "failed";
+      onePoint.error = "Updating the local one-point recipe ledger failed.";
+      await persist();
+      return failed(payload(), onePoint.id);
+    }
+    await persist();
+  }
+
   const final = payload();
   final.status = "completed";
   return resultFromPayload(final);
@@ -244,31 +271,34 @@ function toUpstreamShape(recipe: LedgerRecipe): Record<string, unknown> {
   return { item: recipe.dishItemId, name: recipe.name, ingredients: recipe.ingredientNames, sell_value: recipe.sellValue };
 }
 
-async function loadState(file: string, gardenDay: string, recipeEnabled: boolean): Promise<RoutineState> {
+async function loadState(file: string, gardenDay: string, recipeEnabled: boolean, onePointEnabled: boolean): Promise<RoutineState> {
   try {
     const state = await readJsonFile<RoutineState>(file);
-    if (state.version === 1 && state.gardenDay === gardenDay && Array.isArray(state.steps)) return normalizeState(state, recipeEnabled);
+    if (state.version === 1 && state.gardenDay === gardenDay && Array.isArray(state.steps)) return normalizeState(state, recipeEnabled, onePointEnabled);
   } catch (error) {
     if (!isMissing(error)) throw error;
   }
-  return { version: 1, gardenDay, steps: initialSteps(recipeEnabled) };
+  return { version: 1, gardenDay, steps: initialSteps(recipeEnabled, onePointEnabled) };
 }
 
-function normalizeState(state: RoutineState, recipeEnabled: boolean): RoutineState {
+function normalizeState(state: RoutineState, recipeEnabled: boolean, onePointEnabled: boolean): RoutineState {
   const saved = new Map(state.steps.map((step) => [step.id, step]));
   return {
     version: 1,
     gardenDay: state.gardenDay,
-    steps: STEP_IDS.map((id, index) => {
-      if (!recipeEnabled && index >= 3) return { id, status: "disabled" };
+    steps: initialSteps(recipeEnabled, onePointEnabled).map((step) => {
+      if (step.status === "disabled") return step;
+      const { id } = step;
       const existing = saved.get(id);
       return existing?.status === "completed" || existing?.status === "completed_by_daily_limit" || existing?.status === "completed_by_user" || existing?.status === "outcome_unknown" ? existing : { id, status: "not_run" };
     }),
   };
 }
 
-function initialSteps(recipeEnabled: boolean): RoutineStep[] {
-  return STEP_IDS.map((id, index) => ({ id, status: !recipeEnabled && index >= 3 ? "disabled" : "not_run" }));
+function initialSteps(recipeEnabled: boolean, onePointEnabled: boolean): RoutineStep[] {
+  const steps = STEP_IDS.map<RoutineStep>((id, index) => ({ id, status: !recipeEnabled && index >= 3 ? "disabled" : "not_run" }));
+  if (onePointEnabled) steps.push({ id: ONE_POINT_STEP_ID, status: "not_run" });
+  return steps;
 }
 
 function done(step: RoutineStep): boolean {

@@ -3,6 +3,7 @@
   "enabledTools": ["daily_routine", "farm_brief", "recipe_check", "fishing_trip"],
   "recipeLedger": {
     "enabledInDailyRoutine": true,
+    "onePointEnabled": false,
     "directory": null,
     "fileName": "moonlight-garden-expensive-recipes.md"
   },

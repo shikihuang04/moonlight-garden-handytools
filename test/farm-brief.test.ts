@@ -39,13 +39,16 @@ function gatewayWithBees(results: Record<string, ReturnType<typeof raw> | Error>
     "park status": raw({ plays_left_today: 5, tickets: 0 }),
     "fish status": raw({ casts_remaining: 10, bait: [] }),
     "fish shop": raw({ moon_balance: 100, bait: ["bread", "moonworm", "stardust", "moonhalo", "fullmoon"].map((key) => ({ item: `bait_${key}`, name: key, price: 5 })) }),
+    "merchant status": raw({ here: false, text: "老雁不在。" }),
+    "board list": raw({ notices: [] }),
+    "lab status": raw({ tries_left_today: 0, trials_today_by_everyone: 21 }),
     ...results, "bee status": bees,
   });
 }
 
 test("farm_brief returns UTC status, cumulative windows, watering data and a configurable cabbage gap", async () => {
   const gateway = gatewayWithBees({
-    "farm status": raw({ sky: { weather: "clear" },
+    "farm status": raw({ sky: { weather: "clear", full_moon: false, days_until_full_moon: 27 },
       plots: [
         { plot: 1, state: "growing", crop: "phantom_shroom", matures_in_seconds: 1800 },
         { plot: 2, state: "house" },
@@ -78,6 +81,8 @@ test("farm_brief returns UTC status, cumulative windows, watering data and a con
   assert.deepEqual(payload.maturingWithinHours, { "1": [1], "2": [1], "4": [1] });
   assert.deepEqual(payload.maturesIfWateredPlotIds, [1]);
   assert.equal(payload.waterCooldownSeconds, 91);
+  assert.equal(payload.incubator, null);
+  assert.equal(payload.incubatorHint, "孵化箱空着");
   assert.equal(payload.waterAvailableAt, "2026-09-11T01:03:34.400Z");
   assert.equal(payload.cabbagePlantGap, 5);
   assert.deepEqual(payload.bees, {
@@ -118,12 +123,15 @@ test("farm_brief returns UTC status, cumulative windows, watering data and a con
     { name: "park", arguments: { command: "status" } },
     { name: "fish", arguments: { command: "status" } },
     { name: "fish", arguments: { command: "shop" } },
+    { name: "merchant", arguments: { command: "status" } },
+    { name: "board", arguments: { command: "list" } },
+    { name: "lab", arguments: { command: "status" } },
   ]);
 });
 
 test("farm_brief omits only failed sources and never invents a cabbage gap", async () => {
   const gateway = gatewayWithBees({
-    "farm status": raw({ sky: { weather: "clear" }, plots: [], inventory: {}, water_cooldown_seconds: 0 }),
+    "farm status": raw({ sky: { weather: "clear", full_moon: false, days_until_full_moon: 27 }, plots: [], inventory: {}, water_cooldown_seconds: 0 }),
     "coop status": new Error("private detail"),
   });
   const result = await runFarmBrief({ gateway, cabbageFormula: "chickenCount * 2 - cabbageInInventory" });
@@ -137,7 +145,7 @@ test("farm_brief omits only failed sources and never invents a cabbage gap", asy
 
 test("invalid custom formula is isolated as its own source error", async () => {
   const gateway = gatewayWithBees({
-    "farm status": raw({ sky: { weather: "clear" }, plots: [], inventory: { crop_cabbage: 1 }, water_cooldown_seconds: 0 }),
+    "farm status": raw({ sky: { weather: "clear", full_moon: false, days_until_full_moon: 27 }, plots: [], inventory: { crop_cabbage: 1 }, water_cooldown_seconds: 0 }),
     "coop status": raw({ cows: [], chickens: [] }),
   });
   const result = await runFarmBrief({ gateway, cabbageFormula: "Math.max(chickenCount, 0)" });
@@ -147,7 +155,7 @@ test("invalid custom formula is isolated as its own source error", async () => {
 
 test("farm_brief distinguishes bees away from bees ready to settle", async () => {
   const sources = {
-    "farm status": raw({ sky: { weather: "clear" }, plots: [], inventory: {}, water_cooldown_seconds: 0 }),
+    "farm status": raw({ sky: { weather: "clear", full_moon: false, days_until_full_moon: 27 }, plots: [], inventory: {}, water_cooldown_seconds: 0 }),
     "coop status": raw({ cows: [], chickens: [] }),
   };
   const traveling = await runFarmBrief({
@@ -185,7 +193,7 @@ test("farm_brief distinguishes bees away from bees ready to settle", async () =>
 
 test("farm_brief omits bees on a failed source or unknown trip state while preserving other sources", async () => {
   const sources = {
-    "farm status": raw({ sky: { weather: "clear" }, plots: [], inventory: {}, water_cooldown_seconds: 0 }),
+    "farm status": raw({ sky: { weather: "clear", full_moon: false, days_until_full_moon: 27 }, plots: [], inventory: {}, water_cooldown_seconds: 0 }),
     "coop status": raw({ cows: [], chickens: [] }),
   };
   for (const beeResult of [
@@ -206,10 +214,10 @@ test("farm_brief omits bees on a failed source or unknown trip state while prese
 
 test("farm_brief includes pets, empty jar IDs, scent stages, festival, park tickets and all five bait stocks without actions", async () => {
   const gateway = gatewayWithBees({
-    "farm status": raw({ sky: { weather: "clear" }, plots: [], inventory: {}, water_cooldown_seconds: 0 }),
+    "farm status": raw({ sky: { weather: "clear", full_moon: false, days_until_full_moon: 27 }, plots: [], inventory: {}, water_cooldown_seconds: 0 }),
     "coop status": raw({ cows: [], chickens: [] }),
     "pet status": raw({ pets: [{ id: "pet_sample", name: "伙伴", named: true, species: "bird", kind: "毛羽", looks: "圆圆", stage: "young", tended_today: true, doing: "打盹" }], slots_free: 1,
-      hint: "今天都陪过了。明天再来", at_the_door: { looks: "门口新访客", keep_with: "鸡蛋" } }),
+      hint: '今天陪过了。还想多待一会儿：pet("splash") 去水边、pet("roll") 沙坑打滚——不会长得更快，日记里多一页', at_the_door: { looks: "门口新访客", keep_with: "鸡蛋" } }),
     "kitchen status": raw({ jars_free: 1, jars: [
       { jar: 1, brewing: "样例酿", ingredients: ["胡萝卜"], sealed_days_ago: 2, smell: "有酒香了——可以开了" },
       { jar: 3, brewing: "另一坛", ingredients: ["白菜"], sealed_days_ago: 4, smell: "未见过的味道" },
@@ -239,7 +247,7 @@ test("farm_brief includes pets, empty jar IDs, scent stages, festival, park tick
 
 test("new brief source failures omit whole blocks without discarding successful park/farm data", async () => {
   const gateway = gatewayWithBees({
-    "farm status": raw({ sky: { weather: "clear" }, plots: [], inventory: {}, water_cooldown_seconds: 0 }),
+    "farm status": raw({ sky: { weather: "clear", full_moon: false, days_until_full_moon: 27 }, plots: [], inventory: {}, water_cooldown_seconds: 0 }),
     "coop status": raw({ cows: [], chickens: [] }),
     "pet status": new Error("offline"),
     "kitchen status": raw({ jars_free: 3, jars: [{ jar: 1 }], brews: [] }),
@@ -253,4 +261,55 @@ test("new brief source failures omit whole blocks without discarding successful 
   }
   assert.deepEqual(result.structuredContent.park, { playsLeftToday: 5, tickets: 0 });
   assert.deepEqual(result.structuredContent.plots, []);
+});
+
+test("farm brief includes incubation, Moon, merchant, most recent notice and lab quota", async () => {
+  const coop = {
+    chickens: [], cows: [],
+    incubator: { color: "glare", egg: "炫光蛋", breed: "炫光鸡", hatch_in_seconds: 6034, hatched: false },
+    yard: { count: "1/2", chickens: [{ index: 6, name: null, label: "胭脂鸡", breed: "red", breed_name: "胭脂鸡" }] },
+  };
+  const gateway = gatewayWithBees({
+    "farm status": raw({ sky: { weather: "clear", full_moon: true, days_until_full_moon: 0 }, plots: [], inventory: {}, water_cooldown_seconds: 0 }),
+    "coop status": raw(coop),
+    "pet status": raw({ pets: [{ id: "sample", name: "伙伴", named: true, species: "bird", kind: "毛羽", looks: "圆圆", stage: "young", tended_today: true, doing: "打盹" }], slots_free: 1,
+      hint: '今天陪过了。还想多待一会儿：pet("splash") 去水边、pet("roll") 沙坑打滚——不会长得更快，日记里多一页' }),
+    "merchant status": raw({ here: true, leaves_in: "43 小时" }),
+    "board list": raw({ notices: [{ notice_id: "old", text: "旧公告", days_left: 2 },
+      { notice_id: "young", text: "公告", days_left: 8 }, { notice_id: "tie", text: "同天公告", days_left: 8 }] }),
+  });
+  const run = () => runFarmBrief({ gateway, cabbageFormula: "chickenCount * 2 - cabbageInInventory" });
+  const { structuredContent: payload, isError } = await run();
+  assert.equal(isError, undefined);
+  assert.deepEqual(payload.incubator, { color: "glare", egg: "炫光蛋", breed: "炫光鸡", hatchInSeconds: 6034, hatched: false });
+  assert.equal(payload.incubatorHint, undefined);
+  assert.equal(payload.chickenYard?.chickens[0]?.chickenId, 6);
+  assert.equal(payload.chickenCount, 0);
+  assert.deepEqual(payload.moon, { fullMoon: true, daysUntilFullMoon: 0 });
+  assert.deepEqual(payload.merchant, { here: true, status: "在", leavesIn: "43 小时", hint: '查 merchant("status") 显示货单' });
+  assert.deepEqual(payload.announcement, { label: "最新公告", noticeId: "young", text: "公告", daysLeft: 8 });
+  assert.deepEqual(payload.lab, { triesLeftToday: 0, hints: [
+    '试鱼饵前，先用 lab("log") 看大家试过哪些配方。',
+    '试串粉前，先用 lab("pollen") 看大家试过哪些配方。',
+  ] });
+  assert.deepEqual(payload.pets?.doorstep, { state: "empty" });
+  assert.equal(Object.hasOwn(payload, "hunt"), false);
+
+  gateway.set("merchant status", raw({ here: false, text: "老雁不在。" }));
+  gateway.set("board list", raw({ notices: [{ days_left: 0 }] }));
+  let changed = (await run()).structuredContent;
+  assert.deepEqual(changed.merchant, { here: false, status: "不在" });
+  assert.equal(changed.announcement, null);
+
+  gateway.set("merchant status", new Error("offline"));
+  gateway.set("board list", new Error("offline"));
+  gateway.set("lab status", raw({ tries_left_today: "0" }));
+  gateway.set("coop status", raw({ ...coop, incubator: {} }));
+  changed = (await run()).structuredContent;
+  for (const source of ["merchant", "board", "lab", "incubator"]) assert.ok(changed.errors?.[source]);
+  assert.deepEqual(changed.merchant, { status: "查不到" });
+  assert.equal(changed.announcement, undefined);
+  assert.equal(changed.lab, undefined);
+  assert.equal(changed.incubatorHint, undefined);
+  assert.equal(changed.chickenYard?.count, 1);
 });

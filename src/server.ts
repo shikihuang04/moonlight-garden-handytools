@@ -2,7 +2,7 @@ import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 
-import type { HandyToolsConfig } from "./config.js";
+import { ONE_POINT_LEDGER_FILE, type HandyToolsConfig } from "./config.js";
 import { runDailyRoutine } from "./tools/daily-routine.js";
 import { runFarmBrief } from "./tools/farm-brief.js";
 import { runRecipeCheck } from "./tools/recipe-check.js";
@@ -15,26 +15,27 @@ export function enabledToolNames(config: Pick<HandyToolsConfig, "enabledTools">)
 }
 
 export function createServer(config: HandyToolsConfig, gateway: GardenGateway): McpServer {
-  const server = new McpServer({ name: "moonlight-garden-handytools", version: "0.3.0" }, { capabilities: { tools: {} } });
+  const server = new McpServer({ name: "moonlight-garden-handytools", version: "0.3.1" }, { capabilities: { tools: {} } });
   const directory = config.storageDirectory;
   const ledgerFile = path.join(directory, config.recipeLedger.fileName);
   const stateFile = path.join(directory, "daily-routine-state.json");
+  const onePointLedgerFile = config.recipeLedger.onePointEnabled ? path.join(directory, ONE_POINT_LEDGER_FILE) : undefined;
 
   if (config.enabledTools.includes("daily_routine")) {
     server.registerTool("daily_routine", {
       title: "Moonlight Garden Daily Routine",
-      description: "On invocation only, run three garden jobs and optionally fetch the latest 50 recipes, select the five highest sell_value recipes and update the local ledger. No bait purchase or fishing. The recipe fetch and ledger update share one configuration switch. UTC 00:00 daily idempotency preserves completed raw results; work_limit counts as already completed and continues to recipes. Any failure stops remaining steps and retains successes. Unknown action outcomes stop safely. The Agent must not choose a recovery option without the user's explicit decision.",
+      description: "On invocation only, run three garden jobs and optionally fetch the latest 50 recipes, select the five highest sell_value recipes and update the local ledger. No bait purchase or fishing. The recipe fetch and expensive ledger update share one configuration switch. When recipeLedger.onePointEnabled is also true, the same recipe wall result updates a separate ledger of score-1 recipes. The score-1 switch defaults off. UTC 00:00 daily idempotency preserves completed raw results; work_limit counts as already completed and continues to recipes. Any failure stops remaining steps and retains successes. Unknown action outcomes stop safely. The Agent must not choose a recovery option without the user's explicit decision.",
       inputSchema: z.object({
         resolveUnknown: z.enum(["assume_completed", "retry"]).optional().describe("Only use when a prior result reports needs_resolution. Ask the user for an explicit choice after explaining that assume_completed may skip an action that did not finish, while retry may duplicate an action that did finish."),
       }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-    }, async ({ resolveUnknown }) => runDailyRoutine({ gateway, stateFile, ledgerFile, recipeLedgerEnabled: config.recipeLedger.enabledInDailyRoutine, ...(resolveUnknown ? { resolveUnknown } : {}) }));
+    }, async ({ resolveUnknown }) => runDailyRoutine({ gateway, stateFile, ledgerFile, recipeLedgerEnabled: config.recipeLedger.enabledInDailyRoutine, ...(onePointLedgerFile ? { onePointLedgerFile } : {}), ...(resolveUnknown ? { resolveUnknown } : {}) }));
   }
 
   if (config.enabledTools.includes("farm_brief")) {
     server.registerTool("farm_brief", {
       title: "Moonlight Garden Farm Brief",
-      description: "Read and compress farm, watering, chicken, configurable cabbage-gap, bee-hive, bee-trip, and waiting-young state; pets/doorstep, all dynamically counted kitchen jars (including empty IDs), brews, current festival, park plays/tickets and fish remaining casts/wallet/five bait IDs, names, unit prices and inventory. Queries farm/coop/bee/pet/kitchen/festival/park/fish status and fish shop only; never buys bait, fishes, tends pets, opens jars, plays park games or performs garden/bee actions, and never calls inventory list. pet status implicit overnight settlement is not yet confirmed. UTC checkedAt is an aggregation basis, not a simultaneous upstream snapshot; textual countdowns are approximate. maturesIfWateredPlotIds uses current sky.weather: rain includes 1–3600 seconds, otherwise 1–1800; absent weather omits prediction with errors.waterPrediction; also check watering cooldown. Bee backAt is null if upstream lacks an absolute time; backInText retains its countdown. Confirmed vinegar scent maps to sour and fresh cheese scent to fresh_cheese, without guessing products, quantities or prices; unknown scent stays unknown. cows contains count and animals with authoritative cowId/name/label/rawState/statusText, no guessed exact milk time; errors.cows omits only cows. The default-on farmBrief.cabbageHintEnabled switch disables both cabbage inventory and gap without removing chicken data. Source failures omit the affected block and report errors, retaining other blocks. No action recommendations.",
+      description: "Read and compress farm, watering, chicken, configurable cabbage-gap, bee-hive, bee-trip, and waiting-young state; pets/doorstep, all dynamically counted kitchen jars (including empty IDs), brews, current festival, park plays/tickets and fish remaining casts/wallet/five bait IDs, names, unit prices and inventory. Also shows incubator and chicken-yard state, full moon, merchant presence, the latest active notice, and Moonlight lab quota with hints to check the trial log and pollen notebook. Queries farm/coop/bee/pet/kitchen/festival/park/fish/merchant/lab status, fish shop and board list only; never buys bait, fishes, tends pets, opens jars, plays park games or performs garden/bee actions, and never calls inventory list. pet status implicit overnight settlement is not yet confirmed. UTC checkedAt is an aggregation basis, not a simultaneous upstream snapshot; textual countdowns are approximate. maturesIfWateredPlotIds uses current sky.weather: rain includes 1–3600 seconds, otherwise 1–1800; absent weather omits prediction with errors.waterPrediction; also check watering cooldown. Bee backAt is null if upstream lacks an absolute time; backInText retains its countdown. Confirmed vinegar scent maps to sour, fresh cheese scent to fresh_cheese and semi-aged cheese scent to semi_aged_cheese, without guessing products, quantities or prices; unknown scent stays unknown. cows contains count and animals with authoritative cowId/name/label/rawState/statusText, no guessed exact milk time; errors.cows omits only cows. The default-on farmBrief.cabbageHintEnabled switch disables both cabbage inventory and gap without removing chicken data. Source failures omit the affected block and report errors, retaining other blocks. Lab hints are read suggestions. The brief does not consult the public logs, run trials or act on notices.",
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     }, async () => runFarmBrief({ gateway, cabbageFormula: config.farmBrief.cabbagePlantGapFormula, cabbageHintEnabled: config.farmBrief.cabbageHintEnabled }));
   }
