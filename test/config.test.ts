@@ -9,8 +9,10 @@ import { loadConfig, resolveDataDirectory } from "../src/config.js";
 test("loads defaults and lets users independently select tools", async () => {
   const defaults = await loadConfig();
   assert.equal(defaults.recipeLedger.onePointEnabled, false);
-  assert.deepEqual(defaults.enabledTools, ["daily_routine", "farm_brief", "recipe_check", "fishing_trip"]);
+  assert.deepEqual(defaults.enabledTools, ["daily_routine", "farm_brief", "recipe_check", "fishing_trip", "garden_news"]);
   assert.equal(defaults.recipeLedger.enabledInDailyRoutine, true);
+  assert.deepEqual(defaults.gardenNews, { readMail: false, listenToWishes: false });
+  assert.equal(defaults.recipeLedger.minimumValueAdded, 100);
   assert.equal(defaults.profileId, "default");
   assert.equal(defaults.farmBrief.cabbageHintEnabled, true);
 
@@ -27,6 +29,10 @@ test("rejects unknown tools and unsafe ledger file names", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "handytools-config-"));
   for (const value of [
     { enabledTools: ["unknown"] },
+    { recipeLedger: { minimumValueAdded: -1 } },
+    { recipeLedger: { minimumValueAdded: 2.5 } },
+    { gardenNews: { readMail: "false" } },
+    { gardenNews: { listenToWishes: 1 } },
     { farmBrief: { cabbageHintEnabled: "false" } },
     { recipeLedger: { fileName: "../private.md" } },
     { profileId: "../other-account" },

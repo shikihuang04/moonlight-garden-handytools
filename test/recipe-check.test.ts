@@ -204,3 +204,30 @@ test("recipe results stay capped at five, ranked by added value, and quota zero 
   assert.equal(payload.cookableNow?.length, 5);
   assert.deepEqual(payload.cookableNow?.map((row) => row.valueAdded), [39, 38, 37, 36, 35]);
 });
+
+test("cache only supplies historical unit prices, not quantities; live values win and a broken cache is not overwritten", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "handytools-history-"));
+  const ledgerFile = path.join(directory, "recipes.md");
+  await writeLedger(ledgerFile, [{dishItemId:"dish_a",name:"蒸蛋",ingredientNames:["鸡蛋","肉"],sellValue:220}]);
+  const gateway = baseGateway();
+  const call = () => runRecipeCheck({gateway,ledgerFile});
+  const egg = {item:"produce_egg",name:"鸡蛋",quantity:3,sell_value:18};
+  const meat = {item:"meat_sample",name:"肉",quantity:4,sell_value:30};
+  gateway.set("inventory list",raw({items:[egg,meat]}));
+  assert.equal((await call()).structuredContent.cookableNow?.[0]?.valueAdded,172);
+  assert.doesNotMatch(await readFile(ledgerFile+".prices.json","utf8"),/quantity|stock/);
+  gateway.set("inventory list",raw({items:[{...egg,sell_value:20}]}));
+  const second = (await call()).structuredContent;
+  assert.equal(second.cookableNow?.length,0);
+  assert.equal(second.missingOne?.[0]?.valueAdded,170);
+  assert.equal(second.missingOne?.[0]?.priceSource,"cached");
+  gateway.set("inventory list",raw({items:[egg,{...meat,sell_value:50}]}));
+  const third=(await call()).structuredContent;
+  assert.equal(third.cookableNow?.[0]?.valueAdded,152);
+  assert.equal(third.cookableNow?.[0]?.priceSource,undefined);
+  await writeFile(ledgerFile+".prices.json","damaged");
+  const partial=await call();
+  assert.ok(partial.structuredContent.errors?.priceCache);
+  assert.equal(partial.structuredContent.cookableNow?.[0]?.valueAdded,152);
+  assert.equal(await readFile(ledgerFile+".prices.json","utf8"),"damaged");
+});

@@ -16,7 +16,8 @@ test("MCP fishing discovery explicitly advertises automatic moon purchases and a
   const gateway = new FakeGateway({});
   const server = createServer({
     enabledTools: ["fishing_trip"], profileId: "default", storageDirectory: "/tmp/handytools-test/profiles/default",
-    recipeLedger: { enabledInDailyRoutine: false, directory: "/tmp/handytools-test", fileName: "recipes.md" },
+    gardenNews: { readMail: false, listenToWishes: false },
+    recipeLedger: { enabledInDailyRoutine: false, onePointEnabled: false, minimumValueAdded: 100, directory: "/tmp/handytools-test", fileName: "recipes.md" },
     farmBrief: { cabbageHintEnabled: true, cabbagePlantGapFormula: "chickenCount * 2 - cabbageInInventory" },
   }, gateway);
   const client = new Client({ name: "handytools-test", version: "1.0.0" });
@@ -48,7 +49,8 @@ test("MCP initialize and tools/list expose only configured tools", async () => {
     enabledTools: ["farm_brief"],
     profileId: "default",
     storageDirectory: "/tmp/handytools-test/profiles/default",
-    recipeLedger: { enabledInDailyRoutine: false, directory: "/tmp/handytools-test", fileName: "recipes.md" },
+    gardenNews: { readMail: false, listenToWishes: false },
+    recipeLedger: { enabledInDailyRoutine: false, onePointEnabled: false, minimumValueAdded: 100, directory: "/tmp/handytools-test", fileName: "recipes.md" },
     farmBrief: { cabbageHintEnabled: true, cabbagePlantGapFormula: "chickenCount * 2 - cabbageInInventory" },
   }, new FakeGateway({}));
   const client = new Client({ name: "handytools-test", version: "1.0.0" });
@@ -59,6 +61,9 @@ test("MCP initialize and tools/list expose only configured tools", async () => {
     assert.deepEqual(tools.tools.map((tool) => tool.name), ["farm_brief"]);
     assert.match(tools.tools[0]?.description ?? "", /bee-hive.*bee-trip.*waiting-young/iu);
     assert.equal(tools.tools[0]?.annotations?.readOnlyHint, true);
+    const schema = tools.tools[0]?.inputSchema as { properties: { detail: { enum: string[] } } };
+    assert.ok(schema.properties.detail.enum.includes("dye"));
+    assert.ok(tools.tools[0]?.description?.includes('farm_brief({detail:"dye"})'));
   } finally {
     await client.close();
     await server.close();
@@ -71,7 +76,8 @@ test("daily_routine advertises explicit recovery choices for unknown outcomes", 
     enabledTools: ["daily_routine"],
     profileId: "default",
     storageDirectory: "/tmp/handytools-test/profiles/default",
-    recipeLedger: { enabledInDailyRoutine: false, directory: "/tmp/handytools-test", fileName: "recipes.md" },
+    gardenNews: { readMail: false, listenToWishes: false },
+    recipeLedger: { enabledInDailyRoutine: false, onePointEnabled: false, minimumValueAdded: 100, directory: "/tmp/handytools-test", fileName: "recipes.md" },
     farmBrief: { cabbageHintEnabled: true, cabbagePlantGapFormula: "chickenCount * 2 - cabbageInInventory" },
   }, new FakeGateway({}));
   const client = new Client({ name: "handytools-test", version: "1.0.0" });

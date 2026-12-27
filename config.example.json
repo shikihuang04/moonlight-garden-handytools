@@ -1,11 +1,16 @@
 {
   "profileId": "default",
-  "enabledTools": ["daily_routine", "farm_brief", "recipe_check", "fishing_trip"],
+  "enabledTools": ["daily_routine", "farm_brief", "recipe_check", "fishing_trip", "garden_news"],
   "recipeLedger": {
     "enabledInDailyRoutine": true,
     "onePointEnabled": false,
+    "minimumValueAdded": 100,
     "directory": null,
     "fileName": "moonlight-garden-expensive-recipes.md"
+  },
+  "gardenNews": {
+    "readMail": false,
+    "listenToWishes": false
   },
   "farmBrief": {
     "cabbageHintEnabled": true,

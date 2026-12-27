@@ -11,3 +11,6 @@ daily-routine-state.json.lock
 fishing-trip.lock
 /run.sh
 /.env
+*.prices.json
+*.prices.json.lock
+moonlight-garden-one-point-recipes.md*

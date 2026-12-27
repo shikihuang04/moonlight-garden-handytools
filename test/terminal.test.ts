@@ -38,11 +38,12 @@ test("terminal caller uses the real stdio server with a local fake Garden, never
     if (message.method === "initialize") {
       result = { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fake-garden", version: "1" } };
     } else if (message.method === "tools/list") {
-      result = { tools: ["farm", "coop", "bee", "pet", "kitchen", "festival", "park", "fish"].map((name) => ({ name, inputSchema: { type: "object" } })) };
+      result = { tools: ["farm", "coop", "bee", "pet", "kitchen", "festival", "park", "fish", "board", "merchant", "lab"].map((name) => ({ name, inputSchema: { type: "object" } })) };
     } else if (message.method === "tools/call") {
       calls.push(message.params);
       const data: Record<string, unknown> = {
-        farm: { sky: { weather: "clear" }, plots: [{ plot: 1, state: "mature", crop: "cabbage" }], inventory: { crop_cabbage: 2 }, water_cooldown_seconds: 0 },
+        merchant: { here: false }, board: { notices: [] }, lab: { tries_left_today: 2 },
+        farm: { sky: { weather: "clear", full_moon: false, days_until_full_moon: 11 }, plots: [{ plot: 1, state: "mature", crop: "cabbage" }], inventory: { crop_cabbage: 2 }, water_cooldown_seconds: 0 },
         coop: { cows: [], chickens: [{ index: 1, state: "hungry" }] },
         bee: { hive: [], count: "0/4", slots: 4, codex: "0/224", trips_left_today: 1, waiting: [] },
         pet: { pets: [], slots_free: 2 },
@@ -84,7 +85,7 @@ test("terminal caller uses the real stdio server with a local fake Garden, never
       assert.equal(requests, 0);
       assert.equal(result.stdout.includes(env.MOONLIGHT_GARDEN_MCP_TOKEN), false);
     });
-    await t.test("farm_brief preserves real tool output and reads each of the nine sources once", async () => {
+    await t.test("farm_brief preserves real tool output and reads each of the twelve sources once", async () => {
       const result = await run(["farm_brief", "--config", config], env, directory);
       assert.equal(result.code, 0, result.stderr);
       const output = JSON.parse(result.stdout);
@@ -92,7 +93,28 @@ test("terminal caller uses the real stdio server with a local fake Garden, never
       assert.equal(output.structuredContent.chickens[0].status, "hungry");
       assert.equal(output.structuredContent.plots[0].maturesInSeconds, 0);
       assert.deepEqual(JSON.parse(output.content[0].text), output.structuredContent);
-      assert.deepEqual(calls.map((call) => `${call.name} ${call.arguments.command}`).sort(), ["bee status", "coop status", "farm status", "festival status", "fish shop", "fish status", "kitchen status", "park status", "pet status"]);
+      assert.deepEqual(calls.map((call) => `${call.name} ${call.arguments.command}`).sort(), ["bee status", "board list", "coop status", "farm status", "festival status", "fish shop", "fish status", "kitchen status", "lab status", "merchant status", "park status", "pet status"]);
+    });
+    await t.test("garden_news CLI and detail route to only their own sources", async () => {
+      calls.length = 0;
+      const newsConfig = path.join(directory, "news.json");
+      await writeFile(newsConfig, JSON.stringify({ enabledTools: ["farm_brief", "garden_news"] }));
+      const news = await run(["garden_news", "--config", newsConfig], env, directory);
+      assert.equal(news.code, 0, news.stderr);
+      assert.deepEqual(calls.map(c => c.name).sort(), ["bee", "board", "farm", "pet"]);
+      calls.length = 0;
+      const brief = await run(["farm_brief", "--config", newsConfig], env, directory);
+      assert.equal(brief.code, 0, brief.stderr);
+      assert.equal(calls.length, 11);
+      assert.ok(!calls.some(c => c.name === "board"));
+      calls.length = 0;
+      const detail = await run(["farm_brief", "--args", '{"detail":"bees"}', "--config", newsConfig], env, directory);
+      assert.equal(detail.code, 0, detail.stderr);
+      assert.deepEqual(calls.map(c => c.name), ["bee"]);
+      calls.length = 0;
+      const invalid = await run(["farm_brief","--args",'{"detail":"all"}',"--config",newsConfig],env,directory);
+      assert.equal(invalid.code,1);
+      assert.equal(calls.length,0);
     });
     await t.test("partial failure retains successful sources and exits nonzero without retry", async () => {
       calls.length = 0;
@@ -103,7 +125,7 @@ test("terminal caller uses the real stdio server with a local fake Garden, never
       assert.equal(output.isError, true);
       assert.ok(output.structuredContent.errors.bee);
       assert.equal(output.structuredContent.waterCooldownSeconds, 0);
-      assert.equal(calls.length, 9);
+      assert.equal(calls.length, 12);
     });
     await t.test("disabled daily_routine never reaches Garden", async () => {
       calls.length = 0;

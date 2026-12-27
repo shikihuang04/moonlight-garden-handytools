@@ -233,14 +233,58 @@ test("one-point ledger uses the full cached wall, retries just the failed write 
   assert.equal(gateway.calls.length, 4);
   const text = await readFile(onePointLedgerFile, "utf8");
   const rows = JSON.parse(text.match(/```json\s*([\s\S]*?)\s*```/u)?.[1] ?? "null");
-  assert.equal(rows.length, 18);
+  assert.equal(rows.length, 51);
   assert.equal(rows.filter((row: { dishItemId: string }) => row.dishItemId === "dish_point").length, 1);
   assert.match(text, /上游补全菜名/u);
   assert.doesNotMatch(text, /dish_two|dish_top/u);
-  assert.doesNotMatch(await readFile(ledgerFile, "utf8"), /dish_point/u);
+  assert.match(await readFile(ledgerFile, "utf8"), /dish_point/u); // Unknown prices are retained.
 
   const disabled = await runDailyRoutine({ ...options, recipeLedgerEnabled: false });
   assert.equal(disabled.structuredContent.steps.length, 5);
   assert.equal(await readFile(onePointLedgerFile, "utf8"), text);
   assert.equal(gateway.calls.length, 4);
+});
+
+test("all 50 participate, only new known low gains are skipped, unknowns last, existing rows and custom notes survive", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "handytools-040-"));
+  const ledgerFile = path.join(directory,"recipes.md");
+  const stateFile = path.join(directory,"state.json");
+  const markdown = "# user heading\n\n```json\n" + JSON.stringify([
+    {dishItemId:"dish_old",name:"旧菜",ingredientNames:["蛋"],sellValue:12,comment:"keep"},
+    {dishItemId:"dish_old2",name:"旧菜二",ingredientNames:["蛋"],sellValue:13}
+  ]) + "\n```\nmy notes\n";
+  await writeFile(ledgerFile,markdown);
+  await writeFile(ledgerFile+".prices.json",JSON.stringify([
+    {itemId:"produce_egg",name:"蛋",sellValue:10},{itemId:"fish_a",name:"鱼",sellValue:395}
+  ]));
+  const recipes = Array.from({length:45},(_,i)=>({item:"dish_"+i,name:"高价",ingredients:["鱼"],sell_value:500}));
+  recipes.push({item:"dish_low",name:"差一",ingredients:["蛋"],sell_value:109},
+    {item:"dish_old",name:"新名",ingredients:["蛋"],sell_value:20},
+    {item:"dish_unknown",name:"缺价",ingredients:["没见过"],sell_value:999},
+    {item:"dish_boundary",name:"刚好",ingredients:["produce_egg"],sell_value:110},
+    {item:"dish_best",name:"高增值",ingredients:["蛋"],sell_value:200});
+  const gateway=routineGateway();
+  gateway.set("kitchen recipes 50",raw({recipes}));
+  const options={gateway,ledgerFile,stateFile,recipeLedgerEnabled:true};
+  const result=await runDailyRoutine(options);
+  assert.equal(result.structuredContent.status,"completed");
+  assert.equal(result.structuredContent.steps[3]?.topRecipes?.length,5);
+  assert.equal(await readFile(ledgerFile+".bak","utf8"),markdown);
+  const text=await readFile(ledgerFile,"utf8");
+  assert.ok(text.startsWith("# user heading"));
+  assert.ok(text.endsWith("my notes\n"));
+  const rows=JSON.parse(text.split("```json")[1]!.split("```")[0]!);
+  assert.equal(rows.length,50);
+  assert.equal(rows[0].dishItemId,"dish_best");
+  assert.equal(rows[0].valueAdded,190);
+  assert.equal(rows.at(-1).valueAdded,null);
+  assert.equal(rows.at(-1).dishItemId,"dish_unknown");
+  assert.doesNotMatch(text,/dish_low/);
+  assert.match(text,/dish_boundary/);
+  assert.match(text,/dish_old2/);
+  assert.match(text,/keep/);
+  assert.match(text,/新名/);
+  assert.equal(gateway.calls.length,4);
+  await runDailyRoutine({...options,minimumValueAdded:0,now:()=>new Date(Date.now()+86400000)});
+  assert.match(await readFile(ledgerFile,"utf8"),/dish_low/);
 });

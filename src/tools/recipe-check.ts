@@ -1,3 +1,4 @@
+import { IngredientIndex, isIngredientId, refreshPrices, type ItemReference } from "../ingredient-prices.js";
 import { readRecipeLedger, recipeFromUpstream, type LedgerRecipe } from "../ledger.js";
 import { parseToolData, resultFromPayload, type GardenGateway, type HandyToolResult } from "../types.js";
 
@@ -12,6 +13,7 @@ interface Candidate {
   valueAdded: number | null;
   valueAddedStatus: "calculated" | "missingIngredientSellValueUnavailable";
   source: CandidateSource;
+  priceSource?: "cached";
   missingIngredientId?: string;
 }
 
@@ -33,12 +35,6 @@ export interface RecipeCheckPayload extends Record<string, unknown> {
   unresolvedIngredientSummary?: Array<{ name: string; recipeCount: number }>;
   receivedGifts?: GiftReceipt[];
   errors?: Record<string, string>;
-}
-
-interface ItemReference {
-  itemId: string;
-  name: string;
-  sellValue: number | null;
 }
 
 interface InventoryItem extends ItemReference {
@@ -92,21 +88,24 @@ export async function runRecipeCheck({
   }
 
   const payload: RecipeCheckPayload = { remainingCookCount, ...(receivedGifts?.length ? { receivedGifts } : {}) };
-  const references = new Map<string, ItemReference[]>();
-  addReferences(references, inventory);
+  const references = new IngredientIndex();
+  references.add(inventory);
 
   const [farmShopResult, fishCollectionResult] = await Promise.allSettled([
     gateway.callTool("farm", { command: "shop" }),
     gateway.callTool("fish", { command: "collection 50" }),
   ]);
   if (farmShopResult.status === "fulfilled") {
-    try { addReferences(references, readFarmShop(parseToolData(farmShopResult.value))); }
+    try { references.add(readFarmShop(parseToolData(farmShopResult.value))); }
     catch { errors.farmShop = "Farm shop query failed or returned invalid crop sale values."; }
   } else errors.farmShop = "Farm shop query failed or returned invalid crop sale values.";
   if (fishCollectionResult.status === "fulfilled") {
-    try { addReferences(references, readFishCollection(parseToolData(fishCollectionResult.value))); }
+    try { references.add(readFishCollection(parseToolData(fishCollectionResult.value))); }
     catch { errors.fishCollection = "Fish collection query failed or returned invalid fish sale values."; }
   } else errors.fishCollection = "Fish collection query failed or returned invalid fish sale values.";
+
+  try { await refreshPrices(ledgerFile, references); }
+  catch { errors.priceCache = "Ingredient price cache unavailable or not saved. Live inventory is still used."; }
 
   const inventoryById = new Map(inventory.map((item) => [item.itemId, item]));
   const ledgerEvaluation = evaluateRecipes(ledger, "ledger", references, inventoryById);
@@ -175,7 +174,7 @@ function readFarmShop(data: Record<string, unknown>): ItemReference[] {
   return data.seeds.map((value) => {
     const row = asObject(value);
     if (!row || typeof row.item !== "string" || !row.item.startsWith("seed_") || typeof row.name !== "string" ||
-        (row.sell_value !== undefined && (typeof row.sell_value !== "number" || !Number.isFinite(row.sell_value)))) throw new Error();
+        (row.sell_value !== undefined && (typeof row.sell_value !== "number" || !Number.isFinite(row.sell_value) || row.sell_value < 0))) throw new Error();
     const name = row.name.endsWith("种子") ? row.name.slice(0, -2) : row.name;
     return { itemId: `crop_${row.item.slice(5)}`, name, sellValue: row.sell_value as number | undefined ?? null };
   });
@@ -186,42 +185,24 @@ function readFishCollection(data: Record<string, unknown>): ItemReference[] {
   return data.fish.map((value) => {
     const row = asObject(value);
     if (!row || typeof row.fish_id !== "string" || typeof row.name !== "string" ||
-        (row.sell_value !== undefined && (typeof row.sell_value !== "number" || !Number.isFinite(row.sell_value)))) throw new Error();
+        (row.sell_value !== undefined && (typeof row.sell_value !== "number" || !Number.isFinite(row.sell_value) || row.sell_value < 0))) throw new Error();
     return { itemId: row.fish_id.startsWith("fish_") ? row.fish_id : `fish_${row.fish_id}`, name: row.name, sellValue: row.sell_value as number | undefined ?? null };
   });
-}
-
-function addReferences(target: Map<string, ItemReference[]>, items: ItemReference[]): void {
-  for (const item of items) {
-    const rows = target.get(item.name) ?? [];
-    if (!rows.some((row) => row.itemId === item.itemId)) rows.push(item);
-    target.set(item.name, rows);
-  }
 }
 
 function evaluateRecipes(
   recipes: LedgerRecipe[] | Array<{ recipe: LedgerRecipe; source: CandidateSource }>,
   defaultSource: CandidateSource | undefined,
-  references: Map<string, ItemReference[]>,
+  references: IngredientIndex,
   inventory: Map<string, InventoryItem>,
 ): { cookable: Candidate[]; missingOne: Candidate[]; unresolved: Array<{ names: string[] }> } {
   const cookable: Candidate[] = [];
   const missingOne: Candidate[] = [];
   const unresolved: Array<{ names: string[] }> = [];
   for (const entry of recipes) {
-    const recipe = "recipe" in entry ? entry.recipe : entry;
-    const source = "recipe" in entry ? entry.source : defaultSource as CandidateSource;
-    const mapped = recipe.ingredientNames.map((name): ItemReference | undefined => {
-      if (isIngredientId(name)) {
-        const held = inventory.get(name);
-        if (held) return held;
-        const match = [...references.values()].flat().find((row) => row.itemId === name);
-        return match ?? { itemId: name, name, sellValue: null };
-      }
-      const matches = references.get(name);
-      const reference = matches?.length === 1 ? matches[0] : undefined;
-      return reference ? inventory.get(reference.itemId) ?? reference : undefined;
-    });
+    const recipe = "dishItemId" in entry ? entry : entry.recipe;
+    const source = "dishItemId" in entry ? defaultSource as CandidateSource : entry.source;
+    const mapped = recipe.ingredientNames.map(name => references.resolve(name));
     const unresolvedNames = recipe.ingredientNames.filter((_name, index) => {
       const item = mapped[index];
       return !item || mapped.some((other, otherIndex) => otherIndex !== index && other?.itemId === item.itemId);
@@ -230,7 +211,7 @@ function evaluateRecipes(
       unresolved.push({ names: [...new Set(unresolvedNames)] });
       continue;
     }
-    const ingredients = mapped as ItemReference[];
+    const ingredients = mapped.filter(item => item !== undefined);
     const missing = ingredients.filter((item) => (inventory.get(item.itemId)?.quantity ?? 0) < 1);
     const ingredientSellValue = ingredients.every((item) => item.sellValue !== null) ? ingredients.reduce<number>((sum, item) => sum + (item.sellValue as number), 0) : null;
     const candidate: Candidate = {
@@ -242,6 +223,7 @@ function evaluateRecipes(
       valueAdded: ingredientSellValue === null ? null : recipe.sellValue - ingredientSellValue,
       valueAddedStatus: ingredientSellValue === null ? "missingIngredientSellValueUnavailable" : "calculated",
       source,
+      ...(ingredientSellValue !== null && ingredients.some(item => item.cached) ? { priceSource: "cached" as const } : {}),
     };
     if (missing.length === 0) cookable.push(candidate);
     else if (missing.length === 1) missingOne.push({ ...candidate, missingIngredientId: missing[0]?.itemId as string });
@@ -255,10 +237,6 @@ function sortCandidates(rows: Candidate[]): Candidate[] {
     if (left.valueAdded !== null && right.valueAdded === null) return -1;
     return (right.valueAdded ?? 0) - (left.valueAdded ?? 0) || right.sellValue - left.sellValue || left.dishItemId.localeCompare(right.dishItemId);
   });
-}
-
-function isIngredientId(value: string): boolean {
-  return /^(?:crop_|fish_|meat_|produce_|brew_cooking_|brew_sour_).+/u.test(value);
 }
 
 function summarizeUnresolved(rows: Array<{ names: string[] }>): Array<{ name: string; recipeCount: number }> {

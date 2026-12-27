@@ -1,3 +1,4 @@
+import { asObject, readAnnouncement, readTextList, requiredText } from "./status-data.js";
 import { evaluateCabbageFormula } from "../formula.js";
 import { parseToolData, resultFromPayload, type GardenGateway, type HandyToolResult } from "../types.js";
 import { nonnegativeInteger, readFishState, type FishBrief } from "./fish-state.js";
@@ -41,8 +42,15 @@ interface BeesBrief {
   waitingYoung: BeeTraits[];
 }
 
+export const DETAIL_KEYS = ["bees", "kitchen", "chickenYard", "pets", "fish", "dye"] as const;
+type Detail = typeof DETAIL_KEYS[number];
+type Weather = Partial<Record<"today" | "tomorrow" | "dayAfterTomorrow" | "inThreeDays", { code: string; name?: string }>>;
+
 export interface FarmBriefPayload extends Record<string, unknown> {
   checkedAt: string;
+  weather?: Weather;
+  sheep?: ReturnType<typeof readSheep>;
+  wool?: { itemId: string; quantity: number }[];
   plots?: PlotBrief[];
   maturesIfWateredPlotIds?: number[];
   maturingWithinHours?: Record<"1" | "2" | "4", number[]>;
@@ -52,17 +60,17 @@ export interface FarmBriefPayload extends Record<string, unknown> {
   chickenCount?: number;
   incubator?: ReturnType<typeof readIncubator>;
   incubatorHint?: string;
-  chickenYard?: ReturnType<typeof readChickenYard>;
+  chickenYard?: Pick<ReturnType<typeof readChickenYard>, "count" | "slots">;
   moon?: ReturnType<typeof readMoon>;
   cabbageInInventory?: number;
   cabbagePlantGap?: number;
-  bees?: BeesBrief;
+  bees?: Omit<BeesBrief, "hive" | "waitingYoung" | "codexCount" | "codexTotal"> & { waitingYoungCount: number };
   cows?: ReturnType<typeof readCows>;
-  pets?: ReturnType<typeof readPets>;
-  kitchen?: ReturnType<typeof readKitchen>;
+  pets?: ReturnType<typeof compactPets>;
+  kitchen?: ReturnType<typeof compactKitchen>;
   festival?: ReturnType<typeof readFestival>;
   park?: ReturnType<typeof readPark>;
-  fish?: FishBrief;
+  fish?: Omit<FishBrief, "baits"> & { baits?: Omit<FishBrief["baits"][number], "itemId">[] };
   lab?: ReturnType<typeof readLab>;
   merchant?: ReturnType<typeof readMerchant> | { status: "查不到" };
   announcement?: ReturnType<typeof readAnnouncement>;
@@ -73,13 +81,18 @@ export async function runFarmBrief({
   gateway,
   cabbageFormula,
   cabbageHintEnabled = true,
+  detail,
+  includeAnnouncement = true,
   now = () => new Date(),
 }: {
   gateway: GardenGateway;
   cabbageFormula: string;
   cabbageHintEnabled?: boolean;
+  detail?: Detail;
+  includeAnnouncement?: boolean;
   now?: () => Date;
-}): Promise<HandyToolResult<FarmBriefPayload>> {
+}) {
+  if (detail !== undefined) return readDetail(gateway, detail, now);
   const [farmResult, coopResult, beeResult, petResult, kitchenResult, festivalResult, parkResult, fishResult, fishShopResult, merchantResult, boardResult, labResult] = await Promise.allSettled([
     gateway.callTool("farm", { command: "status" }),
     gateway.callTool("coop", { command: "status" }),
@@ -91,7 +104,7 @@ export async function runFarmBrief({
     gateway.callTool("fish", { command: "status" }),
     gateway.callTool("fish", { command: "shop" }),
     gateway.callTool("merchant", { command: "status" }),
-    gateway.callTool("board", { command: "list" }),
+    includeAnnouncement ? gateway.callTool("board", { command: "list" }) : undefined,
     gateway.callTool("lab", { command: "status" }),
   ]);
   const checkedAt = now();
@@ -119,8 +132,15 @@ export async function runFarmBrief({
         if (payload.incubator === null) payload.incubatorHint = "孵化箱空着";
       } catch { errors.incubator = "Invalid incubator data in coop status."; }
       if (coop.yard !== undefined) {
-        try { payload.chickenYard = readChickenYard(coop.yard); }
+        try {
+          const { count, slots } = readChickenYard(coop.yard);
+          payload.chickenYard = { count, slots };
+        }
         catch { errors.chickenYard = "Invalid chicken yard data in coop status."; }
+      }
+      if (coop.sheep !== undefined || coop.fold !== undefined) {
+        try { payload.sheep = readSheep(coop); }
+        catch { errors.sheep = "Invalid sheep data in coop status."; }
       }
       const chickens = readChickens(coop);
       payload.chickens = chickens;
@@ -134,7 +154,8 @@ export async function runFarmBrief({
 
   if (beeResult.status === "fulfilled") {
     try {
-      payload.bees = readBees(parseToolData(beeResult.value));
+      const { hiveCount, hiveSlots, tripsLeftToday, tripState, backAt, backInText, waitingYoung } = readBees(parseToolData(beeResult.value));
+      payload.bees = { hiveCount, hiveSlots, tripsLeftToday, tripState, backAt, backInText, waitingYoungCount: waitingYoung.length };
     } catch {
       errors.bee = "Bee status query failed or returned invalid hive, trip, codex, or waiting-young data.";
     }
@@ -153,8 +174,12 @@ export async function runFarmBrief({
   };
 
   payload.merchant = readSource("merchant", merchantResult, readMerchant) ?? { status: "查不到" };
-  const announcement = readSource("board", boardResult, readAnnouncement);
-  if (announcement !== undefined) payload.announcement = announcement;
+  if (includeAnnouncement) {
+    try {
+      if (boardResult.status !== "fulfilled" || !boardResult.value) throw new Error();
+      payload.announcement = readAnnouncement(parseToolData(boardResult.value));
+    } catch { errors.board = "Invalid or unavailable board list."; }
+  }
   const lab = readSource("lab", labResult, readLab);
   if (lab) payload.lab = lab;
 
@@ -164,15 +189,19 @@ export async function runFarmBrief({
   const kitchen = readSource("kitchen", kitchenResult, readKitchen);
   const festival = readSource("festival", festivalResult, readFestival);
   const park = readSource("park", parkResult, readPark);
-  if (pets) payload.pets = pets;
-  if (kitchen) payload.kitchen = kitchen;
+  if (pets) payload.pets = compactPets(pets);
+  if (kitchen) payload.kitchen = compactKitchen(kitchen);
   if (festival) payload.festival = festival;
   if (park) payload.park = park;
   const fish = readSource("fish", fishResult, (status) => {
     if (fishShopResult.status !== "fulfilled") throw new Error();
     return readFishState(status, parseToolData(fishShopResult.value));
   });
-  if (fish) payload.fish = fish;
+  if (fish) {
+    const { remainingCastCount, moonBalance, baits } = fish;
+    payload.fish = { remainingCastCount, moonBalance };
+    if (remainingCastCount > 0) payload.fish.baits = baits.map(({ key, name, unitPrice, quantity }) => ({ key, name, unitPrice, quantity }));
+  }
 
   if (payload.chickenCount !== undefined && payload.cabbageInInventory !== undefined) {
     try {
@@ -183,6 +212,82 @@ export async function runFarmBrief({
   }
   if (Object.keys(errors).length > 0) payload.errors = errors;
   return resultFromPayload(payload, Object.keys(errors).length > 0);
+}
+
+const detailSources = { bees: "bee", pets: "pet", chickenYard: "coop", kitchen: "kitchen", fish: "fish" } as const;
+
+async function readDetail(gateway: GardenGateway, detail: Detail, now: () => Date): Promise<HandyToolResult<Record<string, unknown>>> {
+  if (!DETAIL_KEYS.includes(detail)) return resultFromPayload({ errors: { detail: "Unsupported farm detail." } }, true);
+  if (detail === "dye") return readDyeDetail(gateway, now);
+  const source = detailSources[detail];
+  try {
+    const data = parseToolData(await gateway.callTool(source, { command: "status" }));
+    let section;
+    switch (detail) {
+      case "bees": section = readBees(data); break;
+      case "pets": section = readPets(data); break;
+      case "chickenYard": section = readChickenYard(data.yard); break;
+      case "kitchen": section = readKitchen(data); break;
+      case "fish": section = readFishState(data, parseToolData(await gateway.callTool("fish", { command: "shop" }))); break;
+    }
+    return resultFromPayload({ checkedAt: now().toISOString(), [detail]: section });
+  } catch {
+    return resultFromPayload({ checkedAt: now().toISOString(), errors: { [source]: "Requested detail unavailable or invalid." } }, true);
+  }
+}
+
+function compactKitchen({ jars, jarsFree }: ReturnType<typeof readKitchen>) {
+  return { jarsFree, jars: jars.map(jar => {
+    if (!("brewing" in jar)) return jar;
+    const { jarId, brewing, sealedDaysAgo, stage, scentText } = jar;
+    return { jarId, brewing, sealedDaysAgo, stage, ...(stage === "unknown" ? { scentText } : {}) };
+  }) };
+}
+
+function compactPets({ residents, ...rest }: ReturnType<typeof readPets>) {
+  return { ...rest, residents: residents.map(({ petId, name, needsTend }) => ({ petId, name, needsTend })) };
+}
+
+function readWeather(sky: Record<string, unknown>, payload: FarmBriefPayload, errors: Record<string, string>) {
+  const weather: Weather = {};
+  const forecast = Array.isArray(sky.forecast) ? sky.forecast.map(asObject) : [];
+  const days = [
+    ["today", sky, "weatherToday"],
+    ["tomorrow", forecast.find(day => day?.day === "明天") ?? asObject(sky.tomorrow), "weatherTomorrow"],
+    ["dayAfterTomorrow", forecast.find(day => day?.day === "后天"), "weatherDayAfterTomorrow"],
+    ["inThreeDays", forecast.find(day => day?.day === "大后天"), "weatherInThreeDays"],
+  ] as const;
+  for (const [key, day, errorKey] of days) {
+    if (!day && sky.forecast === undefined) continue;
+    try {
+      weather[key] = { code: requiredText(day?.weather), ...(day?.weather_name !== undefined ? { name: requiredText(day.weather_name) } : {}) };
+    } catch { errors[errorKey] = "Missing or invalid weather data."; }
+  }
+  if (Object.keys(weather).length) payload.weather = weather;
+}
+
+function readSheep(coop: Record<string, unknown>) {
+  const rows = coop.sheep === undefined && typeof coop.fold === "string" && coop.fold.startsWith("还没有羊。") ? [] : coop.sheep;
+  if (!Array.isArray(rows)) throw new Error();
+  const seen = new Set<number>();
+  const animals = rows.map(entry => {
+    const row = asObject(entry);
+    const sheepId = nonnegativeInteger(row?.index);
+    if (!row || !sheepId || seen.has(sheepId)) throw new Error();
+    seen.add(sheepId);
+    const rawState = requiredText(row.state);
+    const statusText = requiredText(row.status);
+    const wool = statusText.match(/现在剪有\s*(\d+)\s*团(?:\s*[，,]\s*带\s*(\d+)\s*瓶羊奶)?/u);
+    const waiting = rawState === "hungry" || statusText.includes("才剪得了");
+    const woolBalls = !waiting && wool ? nonnegativeInteger(Number(wool[1])) : undefined;
+    return { sheepId, name: row.name === null || row.name === "" ? null : requiredText(row.name),
+      label: requiredText(row.label), rawState, statusText, canShear: waiting ? false : woolBalls === undefined ? null : woolBalls > 0,
+      ...(woolBalls !== undefined ? { woolBalls } : {}),
+      ...(woolBalls && wool?.[2] !== undefined ? { milkBottlesIfSheared: nonnegativeInteger(Number(wool[2])) } : {}) };
+  });
+  return { count: animals.length, animals,
+    ...(coop.next_sheep_price !== undefined ? { nextSheepPrice: nonnegativeInteger(coop.next_sheep_price) } : {}),
+    ...(coop.sheep_hint !== undefined ? { hint: requiredText(coop.sheep_hint) } : {}) };
 }
 
 function readFarm(farm: Record<string, unknown>, checkedAt: Date, payload: FarmBriefPayload, errors: Record<string, string>, cabbageHintEnabled: boolean): void {
@@ -212,8 +317,14 @@ function readFarm(farm: Record<string, unknown>, checkedAt: Date, payload: FarmB
     errors.water = "Farm status is missing a valid watering cooldown.";
   }
 
-  if (!cabbageHintEnabled) return;
+  const sky = asObject(farm.sky);
+  if (sky) readWeather(sky, payload, errors);
   const inventory = asObject(farm.inventory);
+  if (inventory) try {
+    payload.wool = Object.entries(inventory).filter(([id]) => id.startsWith("wool_"))
+      .map(([itemId, amount]) => ({ itemId, quantity: nonnegativeInteger(amount) }));
+  } catch { errors.wool = "Invalid wool stock."; }
+  if (!cabbageHintEnabled) return;
   if (inventory) {
     const cabbage = Object.hasOwn(inventory, "crop_cabbage") ? inventory.crop_cabbage : 0;
     if (Number.isInteger(cabbage) && (cabbage as number) >= 0) payload.cabbageInInventory = cabbage as number;
@@ -341,20 +452,6 @@ function readFraction(value: unknown): [number, number] {
   return [Number(match[1]), Number(match[2])];
 }
 
-function requiredText(value: unknown): string {
-  if (typeof value !== "string" || value.trim().length === 0) throw new Error();
-  return value;
-}
-
-function readTextList(value: unknown): string[] {
-  if (!Array.isArray(value)) throw new Error();
-  return value.map(requiredText);
-}
-
-function asObject(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
-}
-
 function readPets(data: Record<string, unknown>) {
   if (!Array.isArray(data.pets)) throw new Error();
   const residents = data.pets.map((value) => {
@@ -364,7 +461,17 @@ function readPets(data: Record<string, unknown>) {
       species: requiredText(pet.species), kind: requiredText(pet.kind), looks: requiredText(pet.looks),
       rawStage: requiredText(pet.stage), tendedToday: pet.tended_today, needsTend: !pet.tended_today, statusText: requiredText(pet.doing) };
   });
-  return { count: residents.length, slotsFree: nonnegativeInteger(data.slots_free), residents, doorstep: readDoorstep(data) };
+  const bowl = asObject(data.bowl);
+  let food;
+  if (data.bowl !== undefined) {
+    if (!bowl) throw new Error();
+    const hint = bowl.hint === undefined ? {} : { hint: requiredText(bowl.hint) };
+    if (bowl.empty === true && bowl.holding === undefined) food = { empty: true, ...hint };
+    else if (bowl.empty !== true && bowl.holding !== undefined) food = { empty: false, holding: requiredText(bowl.holding), ...hint };
+    else throw new Error();
+  }
+  return { count: residents.length, slotsFree: nonnegativeInteger(data.slots_free), residents, doorstep: readDoorstep(data),
+    ...(food ? { bowl: food } : {}) };
 }
 
 function readDoorstep(data: Record<string, unknown>): Record<string, unknown> {
@@ -374,8 +481,7 @@ function readDoorstep(data: Record<string, unknown>): Record<string, unknown> {
     return { state: "visitor", statusText: requiredText(visitor?.looks) };
   }
   const hint = data.hint === undefined ? "" : requiredText(data.hint);
-  const news = data.news === undefined ? [] : readTextList(data.news);
-  const statusText = [...news, hint].filter(Boolean).join("\n");
+  const statusText = hint;
   if (data.offering !== undefined) {
     const offering = asObject(data.offering);
     return { state: "baited", baitItem: requiredText(offering?.item), location: requiredText(offering?.where), statusText: requiredText(offering?.hint) };
@@ -386,9 +492,10 @@ function readDoorstep(data: Record<string, unknown>): Record<string, unknown> {
   const emptyHint = (data.pets as unknown[]).length === 0
     ? hint === '还没有伙伴。放一样东西在外面招它：pet("leave <物品>")——根茎果实招毛绒的，花和蜜招鸟，鱼和肉招鳞甲的，蛋两边都招'
     : hint === "今天都陪过了。明天再来"
+      || hint === '陪它一会儿：pet("tend <食材>") 喂它那一类吃的（蛋谁都吃）；或者 pet("hold") 抱进屋、pet("splash") 去水边、pet("roll") 沙坑打滚。各一天一次'
       || hint === '今天陪过了。还想多待一会儿：pet("splash") 去水边、pet("roll") 沙坑打滚——不会长得更快，日记里多一页'
       || hint === '陪它一会儿：pet("tend <食材>")，喂它那一类吃的东西，蛋谁都吃';
-  return emptyHint && news.length === 0 ? { state: "empty" } : { state: "unknown", statusText };
+  return emptyHint ? { state: "empty" } : { state: "unknown", statusText };
 }
 
 function readMoon(data: Record<string, unknown>) {
@@ -431,30 +538,60 @@ function readMerchant(data: Record<string, unknown>) {
   return { here: true, status: "在" as const, leavesIn: requiredText(data.leaves_in), hint: '查 merchant("status") 显示货单' };
 }
 
-function readAnnouncement(data: Record<string, unknown>) {
-  if (!Array.isArray(data.notices)) throw new Error();
-  let latest: Record<string, unknown> | null = null;
-  let mostDaysLeft = 0;
-  for (const value of data.notices) {
-    const notice = asObject(value);
-    const daysLeft = nonnegativeInteger(notice?.days_left);
-    if (daysLeft > mostDaysLeft) {
-      latest = notice;
-      mostDaysLeft = daysLeft;
-    }
+function readDyeBook(value: unknown) {
+  const book = asObject(value);
+  return { records: nonnegativeInteger(book?.records), codex: requiredText(book?.codex) };
+}
+
+async function readDyeDetail(gateway: GardenGateway, now: () => Date) {
+  const errors: Record<string, string> = {};
+  const dye: Record<string, unknown> = {};
+  // These fixed, argument-free workbench queries only inspect stock and the color key.
+  const queries = [
+    ["dyeStock", "house", "craft dye"],
+    ["knit", "house", "craft knit"],
+    ["lab", "lab", "status"],
+    ["dyeHistory", "lab", "dye 2 mine"],
+  ] as const;
+  const results = await Promise.allSettled(queries.map(([, name, command]) => gateway.callTool(name, { command })));
+  for (const [i, [source]] of queries.entries()) {
+    try {
+      const result = results[i];
+      if (result?.status !== "fulfilled") throw new Error();
+      const data = parseToolData(result.value);
+      switch (source) {
+        case "dyeStock": {
+          const yarn = asObject(data.yarn);
+          if (!yarn) throw new Error();
+          dye.yarn = Object.fromEntries(Object.entries(yarn).map(([name, count]) => [requiredText(name), nonnegativeInteger(count)]));
+          dye.colorsSeen = readTextList(data.colors_seen);
+          break;
+        }
+        case "knit": dye.letters = requiredText(data.letters); break;
+        case "lab": dye.dyeBook = readDyeBook(data.dye_book); break;
+        case "dyeHistory":
+          if (!Array.isArray(data.records)) throw new Error();
+          dye.recentRecipes = data.records.slice(0, 2).map(value => {
+            const row = asObject(value);
+            return { id: requiredText(row?.id), date: requiredText(row?.date), pot: requiredText(row?.pot), result: requiredText(row?.result) };
+          });
+          break;
+      }
+    } catch { errors[source] = "Dye detail source unavailable or invalid."; }
   }
-  if (!latest) return null;
-  return {
-    label: "最新公告", noticeId: requiredText(latest.notice_id), text: requiredText(latest.text), daysLeft: mostDaysLeft,
-  };
+  const failed = Object.keys(errors).length > 0;
+  return resultFromPayload({ checkedAt: now().toISOString(), ...(Object.keys(dye).length ? { dye } : {}), ...(failed ? { errors } : {}) }, failed);
 }
 
 function readLab(data: Record<string, unknown>) {
+  const dyeBook = data.dye_book === undefined ? undefined : readDyeBook(data.dye_book);
   return {
+    ...(dyeBook ? { dyeBook } : {}),
     triesLeftToday: nonnegativeInteger(data.tries_left_today),
     hints: [
       '试鱼饵前，先用 lab("log") 看大家试过哪些配方。',
       '试串粉前，先用 lab("pollen") 看大家试过哪些配方。',
+      ...(dyeBook ? ['染色前，先用 lab("dye") 看大家试过哪些配方。'] : []),
     ],
   };
 }
@@ -480,6 +617,7 @@ function readKitchen(data: Record<string, unknown>) {
     "还只是一坛料，别动它": "waiting", "有气泡声了，再等等": "waiting",
     "有酒香了——可以开了": "mellow", "酒香很浓，开始有点酸——再不开就成醋了": "nearly_sour",
     "已经是醋味了，开吧，醋也能下锅": "sour",
+    "熬稠了——开吧，果酱放多久都不坏": "jam_ready",
     "结成块了，一股新鲜的奶味——现在开是鲜的，也可以再放放": "fresh_cheese",
     "外皮硬了，有点坚果味——现在开是半陈的，也可以再放放": "semi_aged_cheese",
   };

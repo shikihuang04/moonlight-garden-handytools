@@ -7,15 +7,20 @@ import type { ToolName } from "./types.js";
 
 export const ONE_POINT_LEDGER_FILE = "moonlight-garden-one-point-recipes.md";
 
-const ToolNameSchema = z.enum(["daily_routine", "farm_brief", "recipe_check", "fishing_trip"]);
+const ToolNameSchema = z.enum(["daily_routine", "farm_brief", "recipe_check", "fishing_trip", "garden_news"]);
 const ConfigInputSchema = z.object({
   profileId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u).refine((value) => value !== "." && value !== "..").optional(),
   enabledTools: z.array(ToolNameSchema).min(1).optional(),
   recipeLedger: z.object({
     enabledInDailyRoutine: z.boolean().optional(),
+    minimumValueAdded: z.number().int().nonnegative().optional(),
     onePointEnabled: z.boolean().optional(),
     directory: z.string().min(1).nullable().optional(),
     fileName: z.string().min(1).max(180).optional(),
+  }).strict().optional(),
+  gardenNews: z.object({
+    readMail: z.boolean().optional(),
+    listenToWishes: z.boolean().optional(),
   }).strict().optional(),
   farmBrief: z.object({
     cabbageHintEnabled: z.boolean().optional(),
@@ -27,7 +32,8 @@ export interface HandyToolsConfig {
   profileId: string;
   storageDirectory: string;
   enabledTools: ToolName[];
-  recipeLedger: { enabledInDailyRoutine: boolean; onePointEnabled: boolean; directory: string; fileName: string };
+  recipeLedger: { enabledInDailyRoutine: boolean; onePointEnabled: boolean; minimumValueAdded: number; directory: string; fileName: string };
+  gardenNews: { readMail: boolean; listenToWishes: boolean };
   farmBrief: { cabbagePlantGapFormula: string; cabbageHintEnabled: boolean };
 }
 
@@ -65,12 +71,17 @@ export async function loadConfig(configPath?: string): Promise<HandyToolsConfig>
   return {
     profileId,
     storageDirectory: path.join(directory, "profiles", profileId),
-    enabledTools: [...new Set<ToolName>(input.enabledTools ?? ["daily_routine", "farm_brief", "recipe_check", "fishing_trip"])],
+    enabledTools: [...new Set<ToolName>(input.enabledTools ?? ["daily_routine", "farm_brief", "recipe_check", "fishing_trip", "garden_news"])],
     recipeLedger: {
       enabledInDailyRoutine,
       onePointEnabled,
+      minimumValueAdded: input.recipeLedger?.minimumValueAdded ?? 100,
       directory,
       fileName,
+    },
+    gardenNews: {
+      readMail: input.gardenNews?.readMail ?? false,
+      listenToWishes: input.gardenNews?.listenToWishes ?? false,
     },
     farmBrief: {
       cabbageHintEnabled: input.farmBrief?.cabbageHintEnabled ?? true,

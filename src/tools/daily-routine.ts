@@ -1,4 +1,4 @@
-import { readRecipeLedger, recipeFromUpstream, updateRecipeLedger, type LedgerRecipe } from "../ledger.js";
+import { recipeFromUpstream, updateRecipeLedger, type LedgerRecipe } from "../ledger.js";
 import { updateOnePointLedger } from "../one-point-ledger.js";
 import { isMissing, readJsonFile, withFileLock, writeJsonAtomic } from "../storage.js";
 import { parseToolData, resultFromPayload, type GardenGateway, type HandyToolResult, type RawToolResult } from "../types.js";
@@ -40,6 +40,7 @@ export async function runDailyRoutine({
   stateFile,
   ledgerFile,
   recipeLedgerEnabled,
+  minimumValueAdded = 100,
   onePointLedgerFile,
   resolveUnknown,
   now = () => new Date(),
@@ -48,6 +49,7 @@ export async function runDailyRoutine({
   stateFile: string;
   ledgerFile: string;
   recipeLedgerEnabled: boolean;
+  minimumValueAdded?: number;
   onePointLedgerFile?: string;
   resolveUnknown?: UnknownResolution;
   now?: () => Date;
@@ -64,6 +66,7 @@ export async function runDailyRoutine({
       stateFile,
       ledgerFile,
       recipeLedgerEnabled,
+      minimumValueAdded,
       onePointLedgerFile: enabledOnePointFile,
       ...(resolveUnknown ? { resolveUnknown } : {}),
       gardenDay,
@@ -84,11 +87,12 @@ export async function runDailyRoutine({
   }
 }
 
-async function runLocked({ gateway, stateFile, ledgerFile, recipeLedgerEnabled, onePointLedgerFile, resolveUnknown, gardenDay, resetAt, nextResetAt, onState }: {
+async function runLocked({ gateway, stateFile, ledgerFile, recipeLedgerEnabled, minimumValueAdded, onePointLedgerFile, resolveUnknown, gardenDay, resetAt, nextResetAt, onState }: {
   gateway: GardenGateway;
   stateFile: string;
   ledgerFile: string;
   recipeLedgerEnabled: boolean;
+  minimumValueAdded: number;
   onePointLedgerFile: string | undefined;
   resolveUnknown?: UnknownResolution;
   gardenDay: string;
@@ -126,6 +130,7 @@ async function runLocked({ gateway, stateFile, ledgerFile, recipeLedgerEnabled, 
     result.error = "resolveUnknown was provided, but no step has an unknown outcome.";
     return resultFromPayload(result, true);
   }
+  if (state.steps.every(done)) return resultFromPayload(payload());
   await persist();
 
   for (let index = 0; index < 3; index += 1) {
@@ -165,14 +170,17 @@ async function runLocked({ gateway, stateFile, ledgerFile, recipeLedgerEnabled, 
     const ledger = state.steps[4] as RoutineStep;
     if (!done(ledger)) {
       try {
-        const rows = state.steps[3]?.topRecipes ?? [];
-        const merged = await updateRecipeLedger(ledgerFile, rows.map(recipeFromUpstream));
+        // 0.3.1 retained the full wall in the receipt; older receipts may have only a preview.
+        const wall = recipes.result ? parseRecipes(parseToolData(recipes.result)) : undefined;
+        const rows = wall?.length ? wall : recipes.topRecipes?.map(recipeFromUpstream) ?? wall;
+        if (!rows) throw new Error();
+        const merged = await updateRecipeLedger(ledgerFile, rows, minimumValueAdded);
         ledger.status = "completed";
-        ledger.result = { content: [{ type: "text", text: JSON.stringify({ ledgerFile, recipeCount: merged.length }) }] };
+        ledger.result = { content: [{ type: "text", text: JSON.stringify({ ledgerFile, recipeCount: merged.length, evaluated: rows.length, minimumValueAdded }) }] };
         await persist();
       } catch {
         ledger.status = "failed";
-        ledger.error = "The top five recipes were fetched, but updating the local recipe ledger failed.";
+        ledger.error = "Recipes were fetched, but reading prices or updating the local recipe ledger failed.";
         await persist();
         return failed(payload(), ledger.id);
       }

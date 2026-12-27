@@ -59,8 +59,8 @@ test("expanded jars and verified scents do not invent products or prices", async
   for(const [smell,stage] of [["已经是醋味了，开吧，醋也能下锅","sour"],["结成块了，一股新鲜的奶味——现在开是鲜的，也可以再放放","fresh_cheese"],["外皮硬了，有点坚果味——现在开是半陈的，也可以再放放","semi_aged_cheese"],["陌生气味","unknown"]]) {
     const r=await run(gateway({}, {}, {jars_free:5,jars:[{jar:4,brewing:"上游名称",ingredients:["上游材料"],sealed_days_ago:1,smell}]}));
     assert.equal(r.isError,undefined); assert.equal(r.structuredContent.kitchen?.jars.length,6);
-    assert.deepEqual(r.structuredContent.kitchen?.jars[3],{jarId:4,brewing:"上游名称",ingredients:["上游材料"],sealedDaysAgo:1,scentText:smell,stage});
-    assert.deepEqual(r.structuredContent.kitchen?.brews,[]);
+    assert.deepEqual(r.structuredContent.kitchen?.jars[3],{jarId:4,brewing:"上游名称",sealedDaysAgo:1,stage,...(stage==="unknown"?{scentText:smell}:{})});
+    assert.equal(r.structuredContent.kitchen?.brews,undefined);
   }
   assert.equal((await run(gateway())).structuredContent.kitchen?.jars.length,6);
   assert.ok((await run(gateway({}, {}, {jars_free:-1}))).structuredContent.errors?.kitchen);

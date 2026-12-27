@@ -1,49 +1,47 @@
 # moonlight-garden-handytools
 
-版本：`0.3.1`
+**v0.4.0** · [更新公告](RELEASE_NOTES_0.4.0.md) · [从 0.3.1 升级](#从-031-升级) · [配置样例](config.example.json)
 
-月光花园游戏地址：[moonlightgarden.space](https://moonlightgarden.space/)
+给 [月光花园](https://moonlightgarden.space/) 玩家的非官方 MCP 工具。用自己的花园 MCP 连接即可，不依赖特定 Agent 客户端。项目不提供账号或凭据。
 
-一组独立、非官方的月光花园 MCP 小工具。使用你自己的花园 MCP 连接，不依赖 Cyberboss，也不绑定 Codex、Claude Code 或其他特定 Agent 客户端；本项目不提供账号或连接凭据。
+五个工具可以分别启用。它们把常用查询合在一起，精简返回内容，交给 Agent 或玩家决定下一步。工具只在收到调用时运行，没有定时器。
 
-仅用于减少 Agent 进行花园日常操作时的调用步骤，聚合状态、精简返回数据，不代替 Agent 或用户作出游戏决策。工具不会到点自动运行；只有收到调用才执行，不限制是谁或什么流程促使 Agent 发起调用。
-
-四个工具可以分别启用，不必全部接入：
-
-| 工具 | 做什么 | 是否执行游戏动作 |
+| 工具 | 能看到或完成什么 | 调用时会发生什么 |
 | --- | --- | --- |
-| `daily_routine` | 打零工三次，可选读取最新 50 道菜、取售价前 5 并更新本地贵菜账，可选收录 1 分菜 | 会打工；**不再买鱼饵或钓鱼** |
-| `farm_brief` | 汇总土地、浇水、鸡舍、小牛、蜜蜂、伙伴、酒坛、节日、公园、鱼饵、孵化、满月、老雁、最新公告和月问 | 只查询，不调用动作命令；上游 `pet status` 的隐式结算行为未得到确认 |
-| `recipe_check` | 匹配贵菜账与实时背包，按单次增值返回可做／缺一种材料的候选 | 不做菜、不卖菜；背包查询可能自动领取待领礼物 |
-| `fishing_trip` | 按五种鱼饵各自的杆数，补买缺饵并逐杆钓鱼，保留每一步结果 | **会自动消耗 moon 从商店买鱼饵，并消耗鱼饵和今日钓鱼次数** |
+| `farm_brief` | 日常照料简报、四天天气、牛羊与毛线。可单查蜜蜂、厨房、鸡小院、伙伴、钓鱼、染色详情 | 只查状态和商店，不领取礼物 |
+| `garden_news` | 门廊访客、伙伴外出、老蜂回访、邻居留言、许愿井、礼物提示和最新公告 | **默认不拆信、不听回音**。两项可分别开启，始终不领礼物 |
+| `daily_routine` | 打零工三次，可选从最新 50 道菜更新贵菜账和独立的 1 分菜账 | 会打工和写本地记录，不买饵、不钓鱼 |
+| `recipe_check` | 核对今日做菜次数和实时库存，按单次增值列出能做和只缺一种材料的菜 | 会保存原料直售价，游戏查背包可能自动领取待领礼物。不做菜、不卖菜 |
+| `fishing_trip` | 自选五种鱼饵各钓几杆，逐杆返回结果 | **会自动消耗 moon 购买缺少的鱼饵，并消耗鱼饵和钓鱼次数** |
 
-> **钓鱼消费提醒：调用 `fishing_trip` 即执行购买和钓鱼，不是查询或预览。** 工具先扣除已有鱼饵库存，再计算所有缺饵的总费用；余额不足时一笔也不买。余额足够就自动购买，没有内置的二次购买确认。只想查看库存和价格，请用 `farm_brief`。
+> **只想查鱼饵价格和库存，请用 `farm_brief({detail:"fish"})`。** 给 `fishing_trip` 传入正数会直接执行。工具先抵扣库存，再检查全部缺饵的总费用。余额不足时一笔也不买，余额充足时不会再次要求确认。
 
-## 可选的积累 Moon 菜谱方案
+## 可选的积累 moon 菜谱方案
 
-工具内置一条菜谱工作流（默认开启；加速积累 Moon 也可能加速消耗游戏内容，请用户与 Agent 讨论后决定是否使用）：
+1. 调用 `daily_routine` 时，从当时最新的 50 道菜里筛选新菜，按 `dishItemId` 去重写入贵菜账。**售价前 5 只作预览，50 道都参与筛选。**
+2. 做菜前调用 `recipe_check`，看哪些菜材料齐全、今天还能做几次。工具会把本次查到的原料直售价保存到本地，供以后估价。
+3. 优先考虑单次增值高的菜。例如成品卖 541 moon，三份原料各能直接卖 28、42、150 moon，做一次比直接卖原料多赚 **321 moon**。
 
-1. 每天调用 `daily_routine` 时，自动读取**当时最新的 50 道菜**，选取售价最高的 5 道，按 `dishItemId` 去重更新到本地贵菜账。
-2. 做菜前调用 `recipe_check`，自动匹配贵菜账、实时背包和今日厨房额度，列出当前材料齐全的菜，按单次增值排序。
-3. 优先考虑当前能做的高增值菜，有助于积累 Moon。这里比较的是“成品售价－原料直接出售价值”，不只是成品最贵；工具不会决定最终做菜组合或自动下锅。
+贵菜账按增值降序排列。已知增值的新菜默认至少要赚 100 moon 才收录。暂时缺价的配方也会保留，排在末尾。首次使用时价格表可能为空。已有记录会重新估价，但不会因低于门槛被删除。
 
-这不是全历史菜谱排行榜，也不保证收益；日常没有定时器，不会每天自行拉取。只有实际调用，才进行本次查询和写账。
+这套方案可能加快游戏进度，收益取决于手头的材料。若不需要，请让 Agent 把 `recipeLedger.enabledInDailyRoutine` 设为 `false`，并从 `enabledTools` 移除 `recipe_check`。其他工具照常使用。
 
-不需要这套方案时，让 Agent 将 `recipeLedger.enabledInDailyRoutine` 改为 `false`，并从 `enabledTools` 移除 `recipe_check`；日常打工、农场简报和独立钓鱼仍可分别使用。
-
-## 重点配置：可自行修改
+## 重点配置
 
 这些设置都放在同一份 JSON 配置中，无须改代码：
 
 | 需求 | 配置项 | 说明 |
 | --- | --- | --- |
 | **开关菜谱拉取与贵菜账记录** | `recipeLedger.enabledInDailyRoutine` | 一个总开关：两项一起开、一起关 |
+| **新菜增值门槛** | `recipeLedger.minimumValueAdded` | 默认 `100`，非负整数，`0` 关闭筛选，只影响新收录的菜 |
+| **自动拆信** | `gardenNews.readMail` | 默认 `false`，开启后有未读提示时读取邻居留言、私人信件和明信片 |
+| **自动听回音** | `gardenNews.listenToWishes` | 默认 `false`，开启后有提醒时读取回音，游戏会撤下提醒 |
 | **开关 1 分菜账** | `recipeLedger.onePointEnabled` | 默认关闭；开启后随同一次菜谱墙查询写入独立账本，需同时开启菜谱总开关 |
 | **修改贵菜账保存路径** | `recipeLedger.directory` | 所有 profile 的存储根目录；绝对路径，或 `null` 使用系统默认目录 |
 | **修改贵菜账文件名** | `recipeLedger.fileName` | 普通文件名，不含目录 |
 | **关闭／开启白菜提示** | `farmBrief.cabbageHintEnabled` | 默认 `true`；`false` 隐藏白菜库存和缺口，鸡和牛照常显示 |
 | **修改白菜缺口公式** | `farmBrief.cabbagePlantGapFormula` | 默认 `chickenCount * 2 - cabbageInInventory`；保留正负值 |
-| 选择接入哪些工具 | `enabledTools` | 四个工具独立注册；可以只启用一个 |
+| 选择接入哪些工具 | `enabledTools` | 五个工具独立注册；可以只启用一个 |
 | 隔离多个花园账号 | `profileId` | 本地账号标签，每个账号应使用不同值 |
 
 `recipe_check` 依赖本地贵菜账；文件不存在或格式错误时返回 `errors.ledger`，不会拼空列表假装“没有能做的菜”。关闭日常写账不会自动禁用 `recipe_check`，请按需要单独移除。
@@ -59,10 +57,11 @@
 ```sh
 npm ci
 npm run build
-cp config.example.json moonlight-garden-handytools.config.json
+# 仅首次安装且没有个人配置时执行
+cp -n config.example.json moonlight-garden-handytools.config.json
 ```
 
-Source code 是源码包，不是免依赖的单文件程序，需要安装依赖并构建。Windows 可以用文件管理器复制配置样例，或 PowerShell 的 `Copy-Item`。已有配置的升级用户**不要执行最后一步覆盖原配置**。
+Source code 是源码包，不是免依赖的单文件程序，需要安装依赖并构建。Windows 首次安装可用文件管理器复制配置样例。已有配置的升级用户**不要执行最后一步覆盖原配置**。
 
 ### 从仓库开发源安装
 
@@ -71,7 +70,8 @@ git clone https://github.com/shikihuang04/moonlight-garden-handytools.git
 cd moonlight-garden-handytools
 npm ci
 npm run build
-cp config.example.json moonlight-garden-handytools.config.json
+# 仅首次安装且没有个人配置时执行
+cp -n config.example.json moonlight-garden-handytools.config.json
 ```
 
 仓库默认分支可能包含未发布开发改动；需要固定版本时优先使用 Release 对应的标签／源码包。
@@ -113,12 +113,17 @@ cp config.example.json moonlight-garden-handytools.config.json
 ```json
 {
   "profileId": "default",
-  "enabledTools": ["daily_routine", "farm_brief", "recipe_check", "fishing_trip"],
+  "enabledTools": ["daily_routine", "farm_brief", "recipe_check", "fishing_trip", "garden_news"],
   "recipeLedger": {
     "enabledInDailyRoutine": true,
     "onePointEnabled": false,
+    "minimumValueAdded": 100,
     "directory": null,
     "fileName": "moonlight-garden-expensive-recipes.md"
+  },
+  "gardenNews": {
+    "readMail": false,
+    "listenToWishes": false
   },
   "farmBrief": {
     "cabbageHintEnabled": true,
@@ -127,7 +132,7 @@ cp config.example.json moonlight-garden-handytools.config.json
 }
 ```
 
-未提供 `enabledTools` 时默认启用四个；启用只意味着工具可被发现，**不会自动执行**。已有配置明确列出三个旧工具时，不会被改写或自动加入 `fishing_trip`，需要使用时自行添加。
+省略 `enabledTools` 时默认注册五个工具。已经明确列出工具的旧配置继续使用原列表。想单独启用花园新鲜事，请在原列表中加上 `"garden_news"`，保存后重载 MCP。只添加工具不会开启拆信或听回音。启用时最新公告移到新鲜事，未启用时公告仍在简报。
 
 `profileId` 是自行填写的本地标签，不是服务器用户 ID，也不从 token 推导。允许英文字母、数字、点、下划线和连字符，最多 64 个字符。切换花园账号时同步切换它，避免误用其他账号的账本或每日状态。
 
@@ -150,6 +155,7 @@ profiles/default/
 ├── fishing-trip.lock
 ├── moonlight-garden-expensive-recipes.md
 ├── moonlight-garden-expensive-recipes.md.bak
+├── moonlight-garden-expensive-recipes.md.prices.json  # 原料直售价，随账本文件名变化
 └── moonlight-garden-one-point-recipes.md  # 启用后生成
 ```
 
@@ -176,30 +182,31 @@ profiles/default/
 按顺序执行：
 
 1. `garden_work` 三次。
-2. 总开关开启时查询 `kitchen({"command":"recipes 50"})`，按 `sell_value` 取前五。
-3. 总开关开启时按 `dishItemId` 更新本地贵菜账。
+2. 总开关开启时查询 `kitchen({"command":"recipes 50"})`，按 `sell_value` 取前五用于预览，保留本次完整回包。
+3. 用同一份回包中全部配方和本地价格表计算增值，只对新菜执行门槛筛选，按 `dishItemId` 更新贵菜账。
 4. 同时开启 1 分菜账时，从同一份回包筛出所有评分为 1 的菜，更新独立账本。
 
 **本版不买鱼饵、不钓鱼。** 用户或 Agent 已通过其他方式钓鱼、当天钓满，也不会因钓鱼步骤挡住写账。
 
-步骤 ID 为 `garden_work_1 / garden_work_2 / garden_work_3 / recipes_top_5 / update_recipe_ledger`。每个成功步骤保留原始 `result`，菜谱步骤另带 `topRecipes`。贵菜账只保存：
+步骤 ID 为 `garden_work_1 / garden_work_2 / garden_work_3 / recipes_top_5 / update_recipe_ledger`。每个成功步骤保留原始 `result`，菜谱步骤另带 `topRecipes`。贵菜账的主要字段如下。
 
 - `dishItemId`：上游 `item`，去重主键，不另造 `recipeId`。
 - `name`：上游菜名。
 - `ingredientNames`：配方材料字符串原样保存；上游提供 ID 时也不翻译。
 - `sellValue`：上游 `sell_value`。
+- `ingredientSellValue` 和 `valueAdded` 分别表示各原料单件直售价之和与单次增值。缺价或映射不明确时两项均为 `null`。
 
-已有 ID 更新，没有才新增；最终按售价降序。写账前备份已有非空账本，再原子替换。
+每次写账重算整本账，按增值从高到低排列，同分按售价排序，无法估价的排最后。没有价格表时也可以收录，日常不会为了估价额外查背包。低于门槛的旧菜会保留，日后才查到价格的已收录菜也会保留。写入前将原账本备份到 `.bak`，再原子替换。额外备注可写在账本的 JSON 代码块外。
 
 同一 UTC 日再次调用，已完成步骤不会重做；明确 `work_limit`／零剩余打工次数视为工具外已完成，继续菜谱步骤。普通失败返回 `status:"partial_failure"`、`failedStep`、此前结果和后续 `not_run`。取得前五不等于账本更新成功：写入失败会明确标为 `update_recipe_ledger` 失败，下次只重试写账。
 
 ### 可选的 1 分菜账
 
-开启后，`daily_routine` 将最新 50 道菜中所有 `score === 1` 的菜录入同一 profile 目录下的 `moonlight-garden-one-point-recipes.md`，和贵菜账各自保存。首次建账带入 18 份已确认材料齐全的配方，未知菜名用「未查明」，未知 ID 和售价用 `null`。
+开启后，`daily_routine` 将最新 50 道菜中所有 `score === 1` 的菜录入同一 profile 目录下的 `moonlight-garden-one-point-recipes.md`，和贵菜账各自保存。首次建账带入 51 份已确认材料齐全的配方，未知菜名用「未查明」，未知 ID 和售价用 `null`。
 
-同一 `dishItemId` 或同一组食材会合并，忽略食材排列顺序。后续遇到真实菜名、ID 或售价可补齐。账本按售价降序排序，未知售价排最后。
+已有账本不批量导入初始配方。日常新增时，同一 `dishItemId` 或同一组食材会合并，忽略食材排列顺序。后续遇到真实菜名、ID 或售价可补齐。账本按售价降序排序，未知售价排最后。
 
-`update_one_point_recipe_ledger` 单独报告写入结果。写账失败后，同一游戏日再次调用会复用已保存的菜谱墙回包，补做未完成步骤。已有 0.3.0 当日菜谱回包时，首次开启也可直接用该回包更新 1 分菜账。
+`update_one_point_recipe_ledger` 单独报告写入结果。写账失败后，同一游戏日再次调用会复用已保存的菜谱墙回包，补做未完成步骤。已有旧版当日菜谱回包时，首次开启也可直接用该回包更新 1 分菜账。
 
 ### 网络结果不确定时
 
@@ -270,11 +277,34 @@ Agent 必须说明风险并由用户明确选择，不能自己代选：
 
 ## `farm_brief`
 
-查询 `farm / coop / bee / pet / kitchen / festival / park / fish / merchant / lab` 的 `status`、`fish shop` 和 `board list`，共 12 个上游调用，聚合为一次简报。
+调用 `farm_brief({})` 查看日常简报。门口有没有待领养的访客、哪些坛子空着，都能直接看到。0.4.0 还补充了以下信息。
 
-不执行种植、收获、浇水、喂鸡、蜜蜂 `send / settle / keep / release / buy / expand`、伙伴照料、开坛、公园游戏、买饵或钓鱼；不调用可能自动领奖的 `inventory list`。上游 `pet status` 的隐式过夜结算行为未得到确认，因此不保证该查询完全无副作用。
+- **天气**　一次看完今天到大后天的四天天气。
+- **羊圈**　查看每只羊现在能剪几团毛。游戏明确提示有羊奶时，还会显示预计能拿到几瓶。
+- **染色**　查看毛线库存和染色簿进度。
+- **伙伴**　查看食物碗是否空着，里面还放着什么。
+- **厨房**　果酱熬好后，简报和厨房详情都会显示 `jam_ready`。
 
-区块／字段：
+### 六种详情，按需查询
+
+**默认简报收起了部分明细。** 每次只传一个 `detail` 值，工具会返回 UTC 时间 `checkedAt` 和所选区块，无需重新拉取整份简报。
+
+| 想看什么 | 调用示例 | 能查到的内容 |
+| --- | --- | --- |
+| 蜜蜂 | `farm_brief({detail:"bees"})` | 蜂箱成员、性状、偏好作物、图鉴和待选幼蜂 |
+| 厨房 | `farm_brief({detail:"kitchen"})` | 每坛的原料、气味原文、成酒库存和售价 |
+| 鸡小院 | `farm_brief({detail:"chickenYard"})` | 每只鸡的编号、名字、标签和品种 |
+| 伙伴 | `farm_brief({detail:"pets"})` | 伙伴的外观、物种、成长阶段和当前动作 |
+| 钓鱼 | `farm_brief({detail:"fish"})` | 五种鱼饵的物品 ID、名称、单价和库存，当天钓完也能查 |
+| 染色 | `farm_brief({detail:"dye"})` | 各色毛线团数、见过的颜色、编织代号、染色图鉴和自己最近两次的配方与结果 |
+
+每次查详情，蜜蜂、厨房、鸡小院和伙伴各需 1 次上游请求，钓鱼需 2 次，染色需 4 次。当天钓鱼次数用完后，日常简报的钓鱼区块只显示剩余杆数和余额。
+
+### 日常简报的查询范围和返回字段
+
+启用 `garden_news` 时，日常简报共发出 11 次上游请求，查询农场、鸡舍、蜜蜂、伙伴、厨房、节日、公园、钓鱼、老雁、月问状态及鱼饵商店。未启用时多查一次公告栏。
+
+简报和详情都不执行种植、收获、浇水、喂鸡、蜜蜂操作、伙伴照料、开坛、公园游戏、买饵、钓鱼、染色或编织，也不调用可能自动领奖的 `inventory list`。上游 `pet status` 是否会触发过夜结算尚未确认。
 
 | 区块 | 内容 |
 | --- | --- |
@@ -282,18 +312,21 @@ Agent 必须说明风险并由用户明确选择，不能自己代选：
 | `maturingWithinHours` | 累计 1/2/4 小时未来成熟地块 ID；已成熟不进入 |
 | 浇水 | `waterCooldownSeconds`、UTC `waterAvailableAt`、`maturesIfWateredPlotIds` |
 | 鸡舍／白菜 | `chickens / chickenCount / cabbageInInventory / cabbagePlantGap` |
-| 彩蛋孵化和鸡小院 | `incubator` 返回彩蛋、品种、剩余秒数和破壳标志；空箱为 `null` 并提示「孵化箱空着」。`chickenYard` 返回院内鸡与容量 |
+| 彩蛋孵化和鸡小院 | `incubator` 返回彩蛋、品种、剩余秒数和破壳标志；空箱为 `null` 并提示「孵化箱空着」。`chickenYard` 返回小院数量和容量 |
+| `weather` | 按上游日期标签列出今天、明天、后天、大后天的天气代码及可用的显示名 |
+| `sheep` | 羊的编号、名字、状态、能否剪毛和可剪团数 `woolBalls`。明确提示附带羊奶时，`milkBottlesIfSheared` 表示现在剪毛预计获得的瓶数，不计入库存。未提羊奶时省略。无法判断能否剪毛时 `canShear` 为 `null` |
+| `wool` | 各色毛线物品 ID 和库存数量，关闭白菜提示后仍可查看 |
 | `cows` | 牛数 `count`，以及每头牛的 `cowId/name/label/rawState/statusText`；复用 coop status |
-| `bees` | 数量、容量、今日采蜜次数、出行状态、图鉴、蜂箱和门口幼蜂 |
-| `pets` | `count / slotsFree / residents / doorstep` |
-| `kitchen` | `jarsFree / jars / brews`，**动态显示全部坛位，包括扩容后的坛和空坛编号** |
+| `bees` | 数量、容量、今日剩余采蜜次数、出行状态、回程时间和待选幼蜂数 `waitingYoungCount` |
+| `pets` | 数量、空位、伙伴 ID 与名字、`needsTend`、门口招引或待领养状态和当前食物碗 `bowl` |
+| `kitchen` | `jarsFree / jars`，**动态显示全部坛位，包括扩容后的坛和空坛编号** |
 | `festival` | 当前 `active`，没有节日时为 `null`，不预告／推造日期 |
 | `park` | `playsLeftToday` 和持有奖券数 `tickets`（不是今天赚的数量） |
-| `fish` | `remainingCastCount / moonBalance / baits`：五种鱼饵的 `key / itemId / name / unitPrice / quantity` |
+| `fish` | 剩余次数与钱包余额。还有次数时返回五种鱼饵的 `key / name / unitPrice / quantity` |
 | `moon` | 当前是否满月 `fullMoon`、距离满月天数 `daysUntilFullMoon` |
 | `merchant` | 老雁在场、离开倒计时和货单查询提示，或「不在／查不到」 |
-| `announcement` | 最多一条标注为「最新公告」的公告，含正文和剩余展示天数 |
-| `lab` | 月问今日鱼饵实验剩余次数 `triesLeftToday`，附实验日志与串粉簿提示 |
+| `announcement` | 未启用 `garden_news` 时，最多一条标注为「最新公告」的公告，含正文和剩余展示天数 |
+| `lab` | 月问今日鱼饵实验剩余次数 `triesLeftToday`，附实验日志与串粉簿提示。上游提供染色簿时，另有 `dyeBook` 和染色前查 `lab("dye")` 的提示 |
 
 空地成熟时间 `null`，已熟为 0，生长中为正数；1 小时内成熟也进入 2 和 4 小时列表。`maturesIfWateredPlotIds` 根据当前 `farm status.sky.weather`：雨天 `rain` 为 1—3600 秒，其他有效天气为 1—1800 秒，两端均包含；是否现在可浇水另看冷却。天气缺失／无效时省略预测列表并返回 `errors.waterPrediction`，土地和冷却照常返回，不把未知当空列表。
 
@@ -301,17 +334,31 @@ Agent 必须说明风险并由用户明确选择，不能自己代选：
 
 小牛的 `rawState` 保留上游值（已见 `making/ready/hungry`），`statusText` 原样保留，包括近似倒计时。不从文字或旧喂食回执生成精确产奶时间，不喂牛或挤奶。缺失／无效 cows 写入 `errors.cows` 并省略牛区块；合法空数组才代表零头，鸡和牛独立解析。
 
+### 染色详情
+
+想知道手里的毛线能用哪个字画图案，调用 `farm_brief({detail:"dye"})`。这四次查询只在查染色详情时发出，不增加日常简报的请求数。
+
+| 返回字段 | 含义 |
+| --- | --- |
+| `dye.yarn` | 毛线中文名及现有团数，例如 `{"藤紫毛线":1}` |
+| `dye.colorsSeen` | 自己见过的颜色，可能包括已用完的颜色 |
+| `dye.letters` | 工作台提供的编织代号原文，例如 `紫=藤紫 怪=说不清`。即使空库存也可能显示代号 |
+| `dye.dyeBook` | 染色簿总记录数 `records` 和图鉴进度 `codex` |
+| `dye.recentRecipes` | 自己最近两条记录，包含编号 `id`、游戏日期 `date`、配方原文 `pot` 和染色结果 `result`。未显示的加料不推测 |
+
+工具只查询 `house("craft dye")`、`house("craft knit")`、`lab("status")` 和 `lab("dye 2 mine")`。不会染色、试织、制作衣物或消耗材料。某项查询失败时，`errors` 会标明来源，已查到的内容仍然返回。
+
 ### 蜜蜂
 
 `tripState`：`home / away / ready_to_settle`。采蜜中有权威 `back_at` 就转 UTC `backAt`；缺少时返回 `backAt:null` 和原始倒计时 `backInText`，不根据中文近似时间伪造精确时刻。在家或等待卸货时两者为 `null`。固定四小时的行程时长不进入简报。
 
-`hive` 返回 `beeId/index/name/label/colorId/patternId/preferenceId/preferredCrops`，未命名保留 `name:null`。`waitingYoung` 仅门口待选幼蜂，返回 status 确认的性状和喜好；不伪造 status 没提供的父母与 `newToCodex`，不执行 settle 来补资料。
+蜜蜂详情中的 `hive` 返回 `beeId/index/name/label/colorId/patternId/preferenceId/preferredCrops`，未命名保留 `name:null`。`waitingYoung` 仅门口待选幼蜂，返回 status 确认的性状和喜好；不伪造 status 没提供的父母与 `newToCodex`，不执行 settle 来补资料。
 
 ### 伙伴、酒坛和功能边界
 
-伙伴 `residents` 含 `petId/name/named/species/kind/looks/rawStage/tendedToday/needsTend/statusText`；`needsTend` 仅表示今天没陪过。门口有 `at_the_door` 优先返回 `doorstep.state:"visitor"`。未发现访客、投食、痕迹或来访消息时，已核实的「今天陪过了」玩耍提示也可识别为空门口；其余已观察状态包括 `baited / tracks / empty / unknown`，陌生提示保留文字，不猜行动。
+伙伴详情中的 `residents` 含 `petId/name/named/species/kind/looks/rawStage/tendedToday/needsTend/statusText`；`needsTend` 仅表示今天没陪过。门口有 `at_the_door` 优先返回 `doorstep.state:"visitor"`。未发现访客、投食或痕迹时，已核实的「今天陪过了」玩耍提示也可识别为空门口；其余已观察状态包括 `baited / tracks / empty / unknown`，陌生提示保留文字，不猜行动。
 
-空坛仅 `{"jarId":2,"stage":"empty"}`；在酿坛保留 `brewing / ingredients / sealedDaysAgo / scentText`，按已核对气味概括 `waiting / mellow / nearly_sour / sour / fresh_cheese / semi_aged_cheese`，陌生文案为 `unknown`。仅将已核实的完整气味原句映射为成醋、鲜酪或半陈奶酪阶段，不预测成熟时刻、不自动开坛，不推算成品 ID、名称、数量或售价。未识别的陈年及其他奶酪气味仍保留原文与 `unknown`。
+空坛仅 `{"jarId":2,"stage":"empty"}`；简报列出酿造物、封坛天数和阶段，未知阶段保留气味原文。厨房详情保留 `brewing / ingredients / sealedDaysAgo / scentText`，按已核对气味概括 `waiting / mellow / nearly_sour / sour / fresh_cheese / semi_aged_cheese / jam_ready`，陌生文案为 `unknown`。果酱提示「熬稠了——开吧，果酱放多久都不坏」时，简报和厨房详情都显示 `jam_ready`。工具按上游完整提示识别阶段，不预测成熟时刻、不自动开坛，不推算成品 ID、名称、数量或售价。未识别的陈年及其他奶酪气味仍保留原文与 `unknown`。
 
 总坛数按上游占用坛数加 `jars_free` 计算，按从 1 开始的连续编号补空坛；不再固定为三坛。编号重复、超出推导容量或空位数无效时返回 `errors.kitchen`。
 
@@ -323,7 +370,7 @@ Agent 必须说明风险并由用户明确选择，不能自己代选：
 
 满月直接读农场天空状态。老雁在场时返回 `leavesIn` 和查询货单的提示；离场显示「不在」，查询失败显示「查不到」，并返回 `errors.merchant`。
 
-「最新公告」取剩余展示天数最大的有效公告，同分取公告栏靠前的条目。剩余天数均为 0 或列表为空时返回 `null`。简报保留公告正文，不执行其中的命令。上游没有发布时间，因此简报也不推算。
+「最新公告」取剩余展示天数最大的有效公告，同分取公告栏靠前的条目。剩余天数均为 0 或列表为空时返回 `null`。公告正文仅供阅读，不执行其中的命令。上游没有发布时间，因此简报也不推算。
 
 月问直接读 `lab("status")` 的个人剩余次数，0 次也返回下列两句。月问查询失败时返回 `errors.lab`，其他区块照常返回。
 
@@ -331,6 +378,21 @@ Agent 必须说明风险并由用户明确选择，不能自己代选：
 - **试串粉前**，先用 `lab("pollen")` 看大家试过哪些配方。
 
 Agent 可通过原版花园工具按需查询这两项。简报本身只读月问状态。
+
+## `garden_news`
+
+调用 `garden_news({})` 查看门廊来访记录、临时访客、伙伴外出、老蜂回访、最新公告，以及留言、礼物和许愿井提示。食物碗和待领养状态仍能在简报里看到。这里显示当下可见的消息，重复调用可能看到同一条动态。
+
+**两个开关都默认关闭。** 想读正文时，在现有配置的 `gardenNews` 对象里分别设置，保存并重载客户端。
+
+| 设置 | 开启后的行为 |
+| --- | --- |
+| `"readMail": true` | 有未读提示才调用 `house("mail")`。`mail.neighborNotes` 和 `mail.letters` 只返回标有 `new: true` 的留言、私人信件和明信片，含发送人、正文及可用的 UTC 时间。拆信可能改变已读状态，无法只拆邻居留言。 |
+| `"listenToWishes": true` | 有待听提示才调用 `well("mine")`。听过后游戏不再提醒。`well.matched` 是与提示中愿望原文匹配的回应，`well.otherReplies` 可能含历史回音，上游没有逐条未读标记。 |
+
+默认查 `pet status`、`bee status`、`farm status`、`board list` 四次。两个开关都打开且都有对应提示时最多六次。某项失败会保留其他结果和可用提示，详见 `errors`。拆信或听回音后如果连接中断，已读状态可能已改变，工具不会自行重试。
+
+礼物只显示 `giftHint`。这个工具不查背包、不领礼、不回信、不卸蜂蜜，也不执行消息里的命令。开启读信后，正文会交给当前 MCP 客户端，使用共享会话时请留意隐私。
 
 ## `recipe_check`
 
@@ -346,6 +408,10 @@ Agent 可通过原版花园工具按需查询这两项。简报本身只读月�
 ingredientSellValue = 每种配方材料一份的权威 sell_value 之和
 valueAdded = sellValue - ingredientSellValue
 ```
+
+每次成功查到材料时，工具会在贵菜账旁更新 `<贵菜账文件名>.prices.json`。只保存物品 ID、名称和单件直售价，不保存库存。切换账本文件名后，如需沿用历史价格，请同步迁移对应价格文件。价格表无法读写时显示 `errors.priceCache`，其余有效结果仍保留。
+
+**库存只看实时背包。** 实时背包和当前目录缺价时，使用此前记录的权威售价，并在用到历史价格的候选上标记 `priceSource: "cached"`。历史售价可能变化。缺少一种食材时，即使能用旧价格估值，也仍在 `missingOne` 中。
 
 不乘库存数量。背包实时单件卖价优先；农场目录只补 `sell_value`，种子购买价 `price` 永不参与增值。缺失材料没有权威售价时，`ingredientSellValue/valueAdded:null`，`valueAddedStatus:"missingIngredientSellValueUnavailable"`，不能用成品价冒充增值。
 
@@ -381,7 +447,7 @@ valueAdded = sellValue - ingredientSellValue
 ```
 ````
 
-空账本有效，会走最新 50 兜底，但 `recipe_check` 不写账、不逐日积累；积累需启用日常菜谱功能或自行维护账本。不要仅为创建账本试跑日常，它会真实打工。
+空账本有效，会走最新 50 兜底，但 `recipe_check` 只更新价格表，不改贵菜账；积累需启用日常菜谱功能或自行维护账本。不要仅为创建账本试跑日常，它会真实打工。
 
 ## Operit：面板接入失败时的终端绕行
 
@@ -418,7 +484,13 @@ node --env-file=.env scripts/call-tool.mjs list --config moonlight-garden-handyt
 # 聚合简报，不执行花园动作。
 node --env-file=.env scripts/call-tool.mjs farm_brief --config moonlight-garden-handytools.config.json
 
-# 检查菜谱；可能自动领取待领礼物。
+# 单查厨房详情。
+node --env-file=.env scripts/call-tool.mjs farm_brief --args '{"detail":"kitchen"}' --config moonlight-garden-handytools.config.json
+
+# 新鲜事，按配置可能拆信或听回音。
+node --env-file=.env scripts/call-tool.mjs garden_news --config moonlight-garden-handytools.config.json
+
+# 检查菜谱，可能自动领取待领礼物。
 node --env-file=.env scripts/call-tool.mjs recipe_check --config moonlight-garden-handytools.config.json
 ```
 
@@ -451,7 +523,18 @@ node --env-file=.env scripts/call-tool.mjs fishing_trip --config moonlight-garde
 
 ## 版本发布与升级
 
-`0.3.1` 对应标签 `v0.3.1`。每个版本使用独立的标签和 GitHub Release，保留旧标签／Release／附件，不将旧包替换成新内容。用户自行选择下载并升级，不强制自动更新。
+每版使用独立的 GitHub Release 和标签，旧版保留。当前版本对应 `v0.4.0`。
+
+### 从 0.3.1 升级
+
+1. 等正在运行的日常或钓鱼结束，停止旧服务。备份配置和整个 profile 目录，保留旧安装目录。
+2. 下载新版源码，解压到**新目录**，仅执行 `npm ci` 和 `npm run build`。**不要复制新版配置样例覆盖原文件。**
+3. 把客户端的启动路径改到新版 `dist/index.js`。`--config` 继续指向原配置的绝对路径，沿用环境变量、`profileId`、存储根目录和账本文件名。使用自建脚本时也要核对路径。
+4. 重载 MCP，用 `tools/list` 核对工具清单。旧配置列出了 `enabledTools` 时，需手动加入 `"garden_news"` 才能使用新工具。先前没有写该列表的用户会看到全部五个工具。自动拆信和听回音默认关闭。
+
+**保留个人配置、`.env`、自建脚本、贵菜账、1 分菜账、每日记录和备份。** 如果在原目录更新，只替换程序文件再重建，不要整目录同步或删除。启动和升级不会重建账本。下次写账时才按新规则重排，已有菜谱不因增值门槛删除。同一 UTC 游戏日已完成的日常不会重做，结果未知的动作仍需本人决定。
+
+如果 Agent 固定读取旧字段，请按上面的 `detail` 表调整。回退时切回旧程序和备份的 0.3.1 配置，保留最新每日记录，不要用旧记录重复执行游戏动作。
 
 ### 从 0.3.0 升级
 
@@ -461,15 +544,15 @@ node --env-file=.env scripts/call-tool.mjs fishing_trip --config moonlight-garde
 
 **不要覆盖原配置、`.env`、自建启动脚本、贵菜账、每日记录或整个 profile 数据目录。** 也可只覆盖程序文件后重新构建，个人文件仍须保留。升级后同一游戏日已完成的步骤和待确认的未知动作记录继续生效。
 
-无需改配置即可运行。需要收录 1 分菜时，再设 `recipeLedger.onePointEnabled: true` 并重载 MCP。回退到 0.3.0 前，请从配置中移除 `onePointEnabled`，保留原配置的其余字段及本地数据。
+无需改配置即可运行。需要收录 1 分菜时，再设 `recipeLedger.onePointEnabled: true` 并重载 MCP。回退到 0.3.0 时请切回备份的旧配置，保留最新每日记录。
 
 ### 从 0.2.0 升级
 
 可直接升级，无需迁移配置、贵菜账或每日记录。先停止旧 MCP 服务并确认没有动作请求仍在执行，再下载新 Release 到新目录，执行 `npm ci` 和 `npm run build`，将客户端启动路径切到新目录，`--config` 继续指向原配置。
 
-**不要用配置样例覆盖原配置，不要覆盖 `.env`、自建启动脚本、贵菜账、每日记录或整个 profile 数据目录。** 保留原 `profileId`、账本路径／文件名、自定义公式及菜谱总开关；四个工具的启用选择不会被改写。新白菜开关不填写默认开启，需要时再加入 `"cabbageHintEnabled": false`。
+**不要用配置样例覆盖原配置，不要覆盖 `.env`、自建启动脚本、贵菜账、每日记录或整个 profile 数据目录。** 保留原 `profileId`、账本路径／文件名、自定义公式及菜谱总开关；原有工具的启用选择不会被改写。新白菜开关不填写默认开启，需要时再加入 `"cabbageHintEnabled": false`。
 
-也可只覆盖程序文件后重新安装依赖、构建，但仍须保留个人文件。升级不重置当天已完成日常或未知动作记录。新旧版本不要同时运行同一个 profile；回退 0.2.0 前移除新增的 `cabbageHintEnabled` 配置项（旧版严格校验配置），保留其余配置和数据，不用旧样例覆盖。
+也可只覆盖程序文件后重新安装依赖、构建，但仍须保留个人文件。升级不重置当天已完成日常或未知动作记录。新旧版本不要同时运行同一个 profile；回退 0.2.0 时请切回备份的旧配置，保留最新每日记录。
 
 `daily_routine` 仍不钓鱼；`fishing_trip` 仍会自动花 moon 补买缺饵。升级验收用工具列表或零杆钓鱼，不用实际打工、购买、钓鱼测试连接。
 
@@ -495,16 +578,16 @@ node --env-file=.env scripts/call-tool.mjs fishing_trip --config moonlight-garde
 按修改范围选择相关测试，不必每次全仓运行：
 
 ```sh
-node --import tsx --test test/farm-brief.test.ts test/farm-brief-030.test.ts test/gateway.test.ts test/daily-routine.test.ts test/server.test.ts test/config.test.ts
+node --import tsx --test test/farm-brief.test.ts test/farm-brief-030.test.ts test/garden-news.test.ts test/recipe-check.test.ts test/daily-routine.test.ts test/server.test.ts test/config.test.ts
 npm run check
 npm run build
 node --import tsx --test test/terminal.test.ts
-node scripts/verify-upgrade-030-031.mjs
+node scripts/verify-upgrade-031-040.mjs
 ```
 
 测试使用本地模拟上游和隔离的测试目录，不执行真实打工、购买、钓鱼、领奖或游戏动作。模拟测试通过不代表所有 MCP 客户端均已完成兼容性验证。
 
-升级演练脚本需要 Git 仓库内存在 v0.3.0 标签；它在临时目录独立安装两个版本，并验证新目录切换、覆盖程序文件、原配置／账本／每日记录保留和未知动作不重放。npm 可能联网下载依赖，但脚本不使用真实花园连接。0.3.1 的演练环境为 macOS / Node.js 24，Windows 和 Android 未实测。
+升级演练需要 Git 仓库中存在 `v0.3.1` 标签。脚本在隔离目录分别构建 0.3.1 和 0.4.0，检查切换新目录与原目录只更新程序两种方式。它对比个人配置、两份账本、每日记录、环境文件和启动脚本，验证同日不重放、未知结果拦截和次日筛选。安装依赖可能联网，游戏数据使用本地模拟。
 
 ## License
 
